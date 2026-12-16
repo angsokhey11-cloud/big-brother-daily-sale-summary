@@ -81,6 +81,17 @@
 
   async function api(params={}){
     const action=String(params.action||'');
+    if(action==='reportOverview'){
+      const result=await rpc('bb_daily_sale_fast_summary_v3');
+      if(!result?.success||result.sourceVersion!==3||!Array.isArray(result.batch)||!Array.isArray(result.direct))throw Error('Fast report overview unavailable.');
+      return result;
+    }
+    if(action==='reportDetail'){
+      return rpc('bb_daily_sale_fast_detail_v3',{
+        p_mode:params.batchId?'batch':'direct',p_batch_id:String(params.batchId||''),
+        p_sale_date:params.batchId?null:params.saleDate,p_salesman:String(params.rawSalesman||''),p_location:String(params.rawLocation||'')
+      });
+    }
     if(action==='invoiceList'){
       const result=await rpc('bb_daily_sale_grouped_source_v2');
       if(!result?.success||!Array.isArray(result.invoices)||result.invoices.some(inv=>!Object.prototype.hasOwnProperty.call(inv,'batchId'))){throw new Error('Batch reporting data is unavailable. Refresh the report; no totals have been calculated.');}
@@ -133,5 +144,5 @@
     throw new Error('Unsupported Daily Sale Summary action: '+action);
   }
 
-  window.BBDailySalesAdapter={rpc,api,batchSourceVersion:2};
+  window.BBDailySalesAdapter={rpc,api,batchSourceVersion:3};
 })();
