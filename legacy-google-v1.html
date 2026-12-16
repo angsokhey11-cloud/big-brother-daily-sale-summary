@@ -634,7 +634,7 @@ const SALES_API="https://script.google.com/macros/s/AKfycbyM5mUlz5SeMZ_oPJCo2FgL
 const $=id=>document.getElementById(id);
 let allInvoices=[],groups=[],filteredGroups=[],currentGroup=null,currentCustomerRows=[];
 const SALE_PAGE_SIZE=15;
-let visibleSaleCount=0,saleListLoading=false,saleScrollFrame=0,saleGroupCache=new Map();
+let visibleSaleCount=0,saleListLoading=false,saleScrollFrame=0,saleGroupCache=new Map(),fastOverview=false;
 function esc(v){return String(v??'').replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]))}
 function num(v){const n=Number(v);return Number.isFinite(n)?n:0}
 function dateOnly(v){return String(v||'').slice(0,10)}
@@ -737,7 +737,31 @@ function onSaleListScroll(){
   });
 }
 function clearFilters(){$('dateFrom').value='';$('dateTo').value='';$('salesmanFilter').value='';$('locationFilter').value='';applyFilters()}
-async function loadInvoices(manual=false){if(saleListLoading)return;saleListLoading=true;const btn=$('refreshBtn');btn.disabled=true;$('bbSaleLoadMore').disabled=true;if(manual){btn.textContent='Refreshing…'}showError('');$('syncStatus').textContent='Loading Invoice History…';try{const d=await api({action:'invoiceList'});if(!Array.isArray(d.invoices)||(!legacyOfflineReport&&d.invoices.some(i=>!Object.prototype.hasOwnProperty.call(i,'batchId')))){throw Error('Batch metadata is missing. Reload Daily Sale Summary to get the new data source.');}allInvoices=d.invoices;saleGroupCache.clear();setSaleLocationNames(d.locations);setSaleMode(saleMode);$('syncStatus').textContent=`Updated • ${allInvoices.length} invoices`}catch(e){allInvoices=[];groups=[];filteredGroups=[];saleGroupCache.clear();renderGroups();showError(e.message||'Could not load invoice history.');$('summaryBody').innerHTML='<tr><td colspan="11" class="empty">Could not load Daily Sale Summary.</td></tr>'; $('syncStatus').textContent='Load failed'}finally{saleListLoading=false;btn.disabled=false;btn.textContent='↻ Refresh';updateSalePageFoot()}}
+function normalizeFastGroups(list,mode){
+  return list.map(g=>{
+    const first=String(g.firstDate||''),last=String(g.lastDate||'');
+    const sellingPeriod=first?displaySaleDate(first)+(last&&last!==first?' – '+displaySaleDate(last):''):'—';
+    return {...g,saleDate:String(g.saleDate||''),salesman:String(g.salesman||'-'),locationCode:String(g.locationCode||'-'),sellingPeriod,
+      key:mode==='batch'?'batch:'+g.batchId:'direct:'+JSON.stringify([g.saleDate,g.rawSalesman,g.rawLocation]),fast:true};
+  }).sort((a,b)=>b.saleDate.localeCompare(a.saleDate)||a.salesman.localeCompare(b.salesman)||a.locationCode.localeCompare(b.locationCode));
+}
+async function loadInvoices(manual=false){if(saleListLoading)return;saleListLoading=true;const btn=$('refreshBtn');btn.disabled=true;$('bbSaleLoadMore').disabled=true;if(manual){btn.textContent='Refreshing…'}showError('');$('syncStatus').textContent='Loading Invoice History…';try{
+  const fast=!legacyOfflineReport&&window.BBDailySalesAdapter?.batchSourceVersion===3;
+  const d=await api({action:fast?'reportOverview':'invoiceList'});
+  saleGroupCache.clear();allInvoices=[];fastOverview=fast;
+  if(fast){
+    if(!d?.success||d.sourceVersion!==3||!Array.isArray(d.batch)||!Array.isArray(d.direct))throw Error('Fast sale summaries unavailable.');
+    saleGroupCache.set('batch',normalizeFastGroups(d.batch,'batch'));
+    saleGroupCache.set('direct',normalizeFastGroups(d.direct,'direct'));
+    if([...saleGroupCache.values()].flat().reduce((n,g)=>n+Number(g.invoiceCount),0)!==Number(d.invoiceCount))throw Error('Incomplete report overview.');
+    setSaleLocationNames(d.locations);setSaleMode(saleMode);
+    $('syncStatus').textContent='Fast summary v3 • '+d.invoiceCount+' invoices';
+  }else{
+    if(!Array.isArray(d.invoices)||(!legacyOfflineReport&&d.invoices.some(i=>!Object.prototype.hasOwnProperty.call(i,'batchId'))))throw Error('Batch metadata missing. Reload Daily Sale Summary.');
+    allInvoices=d.invoices;setSaleLocationNames(d.locations);setSaleMode(saleMode);
+    $('syncStatus').textContent='Updated • '+allInvoices.length+' invoices';
+  }
+}catch(e){allInvoices=[];groups=[];filteredGroups=[];saleGroupCache.clear();renderGroups();showError(e.message||'Could not load invoice history.');$('summaryBody').innerHTML='<tr><td colspan="11" class="empty">Could not load Daily Sale Summary.</td></tr>'; $('syncStatus').textContent='Load failed'}finally{saleListLoading=false;btn.disabled=false;btn.textContent='↻ Refresh';updateSalePageFoot()}}
 function moneyForCurrency(v,c){return String(c||'USD').toUpperCase()==='KHR'?khr(v):usd(v)}
 function combinedMoney(usdValue,khrValue){
   const parts=[];
@@ -842,7 +866,7 @@ async function openPreview(key){
   $('previewMeta').innerHTML='<div class="meta-box"><small>'+groupDateHeading(g)+'</small><strong>'+esc(groupDateLabel(g))+'</strong></div><div class="meta-box"><small>Salesman</small><strong>'+esc(g.salesman)+'</strong></div><div class="meta-box"><small>Location</small><strong>'+esc(saleLocationName(g.locationCode))+'</strong></div><div class="meta-box"><small>Invoice Range</small><strong>'+esc(g.invoiceRange)+'</strong><br><small>'+g.invoiceCount+' invoices</small></div>';
   $('previewBody').innerHTML='<tr><td colspan="7" class="empty">Loading invoice products…</td></tr>';
   renderPreviewTotals(g);
-  renderCompactSaleCustomers(g);
+  if(g.fast){const host=$('bbCompactCustomers');if(host)host.textContent='Loading selected report invoices…';}else renderCompactSaleCustomers(g);
   currentCustomerRows=[];
   $('previewSummaryBtn').disabled=true;
   $('shareTelegramBtn').disabled=true;
@@ -850,13 +874,22 @@ async function openPreview(key){
   $('downloadPictureBtn').disabled=true;
   $('previewOverlay').classList.remove('hidden');
   try{
-    const invoiceIds=g.invoices.map(function(inv){return String(inv.invoiceId||'').trim()}).filter(Boolean);
-    const d=await api({action:'dailySaleItems',invoiceIds:invoiceIds});
-    if(!currentGroup||currentGroup.key!==key)return;
-    const details=Array.isArray(d.invoices)?d.invoices:[];
-    const byId=new Map(details.map(i=>[String(i.invoiceId),i]));
-    if(g.invoices.some(i=>!byId.has(String(i.invoiceId))))throw Error('Some invoice details are missing; refresh before generating the report.');
-    currentCustomerRows=buildCustomerRows(g.invoices.map(i=>({...i,...byId.get(String(i.invoiceId)),invoiceDate:i.invoiceDate,invoiceId:i.invoiceId})));
+    const d=g.fast?await api({action:'reportDetail',batchId:g.batchId,saleDate:g.saleDate,rawSalesman:g.rawSalesman,rawLocation:g.rawLocation}):await api({action:'dailySaleItems',invoiceIds:g.invoices.map(inv=>String(inv.invoiceId||'').trim()).filter(Boolean)});
+    if(currentGroup!==g)return;
+    if(d?.success===false||!Array.isArray(d.invoices))throw Error('Report details unavailable.');
+    const details=d.invoices;
+    if(g.fast){
+      if(details.length!==Number(g.invoiceCount)||!details.length||new Set(details.map(i=>i.invoiceId)).size!==details.length)throw Error('Report changed. Close and refresh before generating.');
+      const fresh=calculateGroup(details);
+      const same=(a,b)=>a==null||b==null?a==null&&b==null:Math.abs(Number(a)-Number(b))<0.000001;
+      if(!['totalUSD','totalKHR','recvUSD','recvKHR','dailySaleUSD'].every(k=>same(g[k],fresh[k]))||g.rateComplete!==fresh.rateComplete)throw Error('Report totals changed. Close and refresh before generating.');
+      renderCompactSaleCustomers({...g,invoices:details});
+      currentCustomerRows=buildCustomerRows(details);
+    }else{
+      const byId=new Map(details.map(i=>[String(i.invoiceId),i]));
+      if(g.invoices.some(i=>!byId.has(String(i.invoiceId))))throw Error('Some invoice details are missing; refresh before generating the report.');
+      currentCustomerRows=buildCustomerRows(g.invoices.map(i=>({...i,...byId.get(String(i.invoiceId)),invoiceDate:i.invoiceDate,invoiceId:i.invoiceId})));
+    }
     renderCustomerRows();
     $('previewSummaryBtn').disabled=false;
     $('shareTelegramBtn').disabled=false;
@@ -864,7 +897,8 @@ async function openPreview(key){
     $('downloadPictureBtn').disabled=false;
   }catch(error){
     console.error(error);
-    if(!currentGroup||currentGroup.key!==key)return;
+    if(currentGroup!==g)return;
+    if(g.fast&&$('bbCompactCustomers'))$('bbCompactCustomers').textContent='Could not load report. Close and refresh.';
     $('previewBody').innerHTML='<tr><td colspan="7" class="empty">Could not load sold products: '+esc(error.message||error)+'</td></tr>';
   }
 }
