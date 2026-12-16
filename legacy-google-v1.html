@@ -544,6 +544,8 @@ html,body,input,select,textarea,td{font-family:Arial,Helvetica,'Noto Sans Khmer'
 
 
 .bb-overview-location{display:inline-flex;align-items:center;gap:5px;max-width:100%;vertical-align:middle}.bb-overview-location svg{flex:none;color:#52677f}.bb-overview-location strong{min-width:0;overflow-wrap:anywhere}
+
+#bbSalePageFoot{flex-wrap:wrap}#bbSaleLoadMore[hidden]{display:none!important}#bbSaleLoadMore{min-width:120px} @media(max-width:560px){#bbSaleLoadMore{order:3;width:100%}}
 </style>
 </head>
 <body>
@@ -574,7 +576,7 @@ html,body,input,select,textarea,td{font-family:Arial,Helvetica,'Noto Sans Khmer'
         <tbody id="summaryBody"><tr><td colspan="11" class="empty">Loading Daily Sale Summary...</td></tr></tbody>
       </table>
     </div>
-    <div class="foot"><span id="rowCount">0 summary groups</span><span id="syncStatus">Invoice History</span></div>
+    <div class="foot" id="bbSalePageFoot"><span id="rowCount" aria-live="polite">0 summary groups</span><button type="button" class="btn secondary" id="bbSaleLoadMore" onclick="loadMoreSaleGroups()" hidden>Load next 15</button><span id="syncStatus">Invoice History</span></div>
   </div>
 </div>
 
@@ -631,6 +633,8 @@ html,body,input,select,textarea,td{font-family:Arial,Helvetica,'Noto Sans Khmer'
 const SALES_API="https://script.google.com/macros/s/AKfycbyM5mUlz5SeMZ_oPJCo2FgLkPEcodAQ7wPl5wxAdrvfqLvsZLaHxiOtS02L1Q3ZRA3D/exec";
 const $=id=>document.getElementById(id);
 let allInvoices=[],groups=[],filteredGroups=[],currentGroup=null,currentCustomerRows=[];
+const SALE_PAGE_SIZE=15;
+let visibleSaleCount=0,saleListLoading=false,saleScrollFrame=0,saleGroupCache=new Map();
 function esc(v){return String(v??'').replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]))}
 function num(v){const n=Number(v);return Number.isFinite(n)?n:0}
 function dateOnly(v){return String(v||'').slice(0,10)}
@@ -658,9 +662,10 @@ function setSaleMode(mode){saleMode=legacyOfflineReport?'legacy':mode==='direct'
 function groupDateLabel(g){return g.batchId?'Batch '+g.batchId+' · '+(displaySaleDate(g.saleDate)||'Unknown allocation date')+' · '+g.sellingPeriod:displaySaleDate(g.saleDate)}
 function groupDateHeading(g){return g.batchId?'Batch / Selling Period':'Sale Date'}
 function reportName(g){return g.batchId?'Batch Sale Summary':'Daily Sale Summary'}
-function invoiceCompare(a,b){return String(a||'').localeCompare(String(b||''),undefined,{numeric:true,sensitivity:'base'})}
-function getInvoiceRange(invoices){
-  const sorted=(invoices||[]).slice().sort(function(a,b){return invoiceCompare(a.invoiceNo,b.invoiceNo)});
+const invoiceCollator=new Intl.Collator(undefined,{numeric:true,sensitivity:'base'});
+function invoiceCompare(a,b){return invoiceCollator.compare(String(a||''),String(b||''))}
+function getInvoiceRange(invoices,alreadySorted=false){
+  const sorted=alreadySorted?(invoices||[]):(invoices||[]).slice().sort(function(a,b){return invoiceCompare(a.invoiceNo,b.invoiceNo)});
   if(!sorted.length)return '-';
   const first=String(sorted[0].invoiceNo||'').trim()||'-';
   const last=String(sorted[sorted.length-1].invoiceNo||'').trim()||'-';
@@ -690,22 +695,49 @@ function calculateGroup(list){
   const dates=[...new Set(list.map(i=>dateOnly(i.invoiceDate)))].filter(Boolean).sort();
   const batchId=saleMode==='batch'?String(first.batchId||''):'';
   const sellingPeriod=dates.length?displaySaleDate(dates[0])+(dates.length>1?' – '+displaySaleDate(dates.at(-1)):''):'—';
-  return {key:groupKey(first),batchId,sellingPeriod,saleDate:batchId?dateOnly(first.batchDate):dateOnly(first.invoiceDate),salesman:String((batchId&&first.batchSalesman)||first.salesperson||'').trim()||'-',locationCode:String((batchId&&first.batchLocationCode)||first.locationCode||'').trim()||'-',invoiceCount:list.length,invoiceRange:getInvoiceRange(sortedInvoices),totalUSD,totalKHR,recvUSD,recvKHR,avgRate,rateComplete,dailySaleUSD,invoices:sortedInvoices};
+  return {key:groupKey(first),batchId,sellingPeriod,saleDate:batchId?dateOnly(first.batchDate):dateOnly(first.invoiceDate),salesman:String((batchId&&first.batchSalesman)||first.salesperson||'').trim()||'-',locationCode:String((batchId&&first.batchLocationCode)||first.locationCode||'').trim()||'-',invoiceCount:list.length,invoiceRange:getInvoiceRange(sortedInvoices,true),totalUSD,totalKHR,recvUSD,recvKHR,avgRate,rateComplete,dailySaleUSD,invoices:sortedInvoices};
 }
-function buildGroups(){const map=new Map();allInvoices.filter(inv=>saleMode==='legacy'||(saleMode==='batch'?!!inv.batchId:!inv.batchId)).forEach(inv=>{const key=groupKey(inv);if(!map.has(key))map.set(key,[]);map.get(key).push(inv)});groups=[...map.values()].map(calculateGroup).sort((a,b)=>b.saleDate.localeCompare(a.saleDate)||a.salesman.localeCompare(b.salesman)||a.locationCode.localeCompare(b.locationCode));populateFilters();applyFilters()}
+function buildGroups(){if(saleGroupCache.has(saleMode)){groups=saleGroupCache.get(saleMode);populateFilters();applyFilters();return;}const map=new Map();allInvoices.filter(inv=>saleMode==='legacy'||(saleMode==='batch'?!!inv.batchId:!inv.batchId)).forEach(inv=>{const key=groupKey(inv);if(!map.has(key))map.set(key,[]);map.get(key).push(inv)});groups=[...map.values()].map(calculateGroup).sort((a,b)=>b.saleDate.localeCompare(a.saleDate)||a.salesman.localeCompare(b.salesman)||a.locationCode.localeCompare(b.locationCode));saleGroupCache.set(saleMode,groups);populateFilters();applyFilters()}
 function populateFilters(){const sales=[...new Set(groups.map(g=>g.salesman).filter(v=>v&&v!=='-'))].sort();const locs=[...new Set(groups.map(g=>g.locationCode).filter(v=>v&&v!=='-'))].sort();const s=$('salesmanFilter'),l=$('locationFilter'),sv=s.value,lv=l.value;s.innerHTML='<option value="">All Salesmen</option>'+sales.map(v=>`<option value="${esc(v)}">${esc(v)}</option>`).join('');l.innerHTML='<option value="">All Locations</option>'+locs.map(v=>`<option value="${esc(v)}">${esc(saleLocationName(v))}</option>`).join('');if(sales.includes(sv))s.value=sv;if(locs.includes(lv))l.value=lv}
 function applyFilters(){const f=$('dateFrom').value,t=$('dateTo').value,s=$('salesmanFilter').value,l=$('locationFilter').value;filteredGroups=groups.filter(g=>(!f||g.saleDate>=f)&&(!t||g.saleDate<=t)&&(!s||g.salesman===s)&&(!l||g.locationCode===l));renderGroups()}
+function updateSalePageFoot(){
+  $('rowCount').textContent=filteredGroups.length?'Showing '+visibleSaleCount+' of '+filteredGroups.length+' reports':'0 summary groups';
+  const more=$('bbSaleLoadMore');more.hidden=legacyOfflineReport||visibleSaleCount>=filteredGroups.length;
+  more.disabled=saleListLoading;
+  if(!more.hidden)more.textContent='Load next '+Math.min(SALE_PAGE_SIZE,filteredGroups.length-visibleSaleCount);
+}
+function saleRowsHtml(rows){return rows.map(g=>`<tr><td><strong>${esc(displaySaleDate(g.saleDate)||'Unknown batch date')}</strong>${g.batchId?'<small class="bb-overview-invoice-count">'+esc(g.batchId)+' · '+esc(g.sellingPeriod)+'</small>':''}</td><td>${esc(g.salesman)}</td><td><span class="bb-overview-location"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 10c0 5-8 11-8 11S4 15 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.5"/></svg><strong>${esc(saleLocationName(g.locationCode))}</strong></span></td><td class="center"><strong>${esc(g.invoiceRange)}</strong><small class="bb-overview-invoice-count">${g.invoiceCount} invoices</small></td><td class="money">${usd(g.totalUSD)}</td><td class="money">${khr(g.totalKHR)}</td><td class="money ${g.rateComplete?'':'warn'}">${g.totalKHR? (g.rateComplete?rate(g.avgRate):'Missing Rate'):'-'}</td><td class="money daily-key">${g.dailySaleUSD==null?'—':usd(g.dailySaleUSD)}</td><td class="money">${usd(g.recvUSD)}</td><td class="money">${khr(g.recvKHR)}</td><td><button class="btn primary" onclick="openPreview(${esc(JSON.stringify(g.key))})">Preview</button></td></tr>`).join('');}
+function labelNewSaleRows(start){
+  const labels=['Sale date','Salesman','Location','Invoice range','Sale USD','Sale KHR','Avg. KHR rate','USD equivalent','Receivable USD','Receivable KHR','Action'];
+  const rows=$('summaryBody').rows;
+  for(let i=start;i<rows.length;i++)for(let j=0;j<rows[i].cells.length;j++){const cell=rows[i].cells[j];if(!cell.classList.contains('empty'))cell.dataset.label=labels[j]||'';}
+}
 function renderGroups(){
   updateSaleFilterHint();
-  $('rowCount').textContent=`${filteredGroups.length} summary group${filteredGroups.length===1?'':'s'}`;$('cardGroups').textContent=filteredGroups.length;
+  $('cardGroups').textContent=filteredGroups.length;
   const totalUsd=filteredGroups.reduce((x,g)=>x+g.totalUSD,0),totalKhr=filteredGroups.reduce((x,g)=>x+g.totalKHR,0);const allComplete=filteredGroups.every(g=>g.rateComplete);const dailyUsd=filteredGroups.reduce((x,g)=>x+(g.dailySaleUSD==null?0:g.dailySaleUSD),0);
   $('cardUsd').textContent=usd(totalUsd);$('cardKhr').textContent=khr(totalKhr);$('cardDailyUsd').textContent=allComplete?usd(dailyUsd):'Rate Missing';
-  if(!filteredGroups.length){$('summaryBody').innerHTML='<tr><td colspan="11" class="empty">No Daily Sale groups found.</td></tr>';return}
-  $('summaryBody').innerHTML=filteredGroups.map(g=>`<tr><td><strong>${esc(displaySaleDate(g.saleDate)||'Unknown batch date')}</strong>${g.batchId?'<small class="bb-overview-invoice-count">'+esc(g.batchId)+' · '+esc(g.sellingPeriod)+'</small>':''}</td><td>${esc(g.salesman)}</td><td><span class="bb-overview-location"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 10c0 5-8 11-8 11S4 15 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.5"/></svg><strong>${esc(saleLocationName(g.locationCode))}</strong></span></td><td class="center"><strong>${esc(g.invoiceRange)}</strong><small class="bb-overview-invoice-count">${g.invoiceCount} invoices</small></td><td class="money">${usd(g.totalUSD)}</td><td class="money">${khr(g.totalKHR)}</td><td class="money ${g.rateComplete?'':'warn'}">${g.totalKHR? (g.rateComplete?rate(g.avgRate):'Missing Rate'):'-'}</td><td class="money daily-key">${g.dailySaleUSD==null?'—':usd(g.dailySaleUSD)}</td><td class="money">${usd(g.recvUSD)}</td><td class="money">${khr(g.recvKHR)}</td><td><button class="btn primary" onclick="openPreview(${esc(JSON.stringify(g.key))})">Preview</button></td></tr>`).join('');
-  labelSaleCells('summaryBody',['Sale date','Salesman','Location','Invoice range','Sale USD','Sale KHR','Avg. KHR rate','USD equivalent','Receivable USD','Receivable KHR','Action']);
+  visibleSaleCount=legacyOfflineReport?filteredGroups.length:Math.min(SALE_PAGE_SIZE,filteredGroups.length);
+  $('summaryBody').innerHTML=visibleSaleCount?saleRowsHtml(filteredGroups.slice(0,visibleSaleCount)):'<tr><td colspan="11" class="empty">No Daily Sale groups found.</td></tr>';
+  labelNewSaleRows(0);updateSalePageFoot();
+}
+function loadMoreSaleGroups(){
+  if(saleListLoading||legacyOfflineReport||visibleSaleCount>=filteredGroups.length)return;
+  const start=visibleSaleCount,end=Math.min(start+SALE_PAGE_SIZE,filteredGroups.length);
+  $('summaryBody').insertAdjacentHTML('beforeend',saleRowsHtml(filteredGroups.slice(start,end)));
+  visibleSaleCount=end;labelNewSaleRows(start);updateSalePageFoot();
+}
+function onSaleListScroll(){
+  if(legacyOfflineReport||saleListLoading||saleScrollFrame||visibleSaleCount>=filteredGroups.length)return;
+  saleScrollFrame=requestAnimationFrame(()=>{
+    saleScrollFrame=0;
+    if(!$('previewOverlay').classList.contains('hidden')||!$('invoiceOverlay').classList.contains('hidden')||!$('summaryPreviewOverlay').classList.contains('hidden'))return;
+    const foot=$('bbSalePageFoot'),rect=foot.getBoundingClientRect();
+    if(rect.top<=window.innerHeight+80&&rect.bottom>=0)loadMoreSaleGroups();
+  });
 }
 function clearFilters(){$('dateFrom').value='';$('dateTo').value='';$('salesmanFilter').value='';$('locationFilter').value='';applyFilters()}
-async function loadInvoices(manual=false){const btn=$('refreshBtn');if(manual){btn.disabled=true;btn.textContent='Refreshing…'}showError('');$('syncStatus').textContent='Loading Invoice History…';try{const d=await api({action:'invoiceList'});if(!Array.isArray(d.invoices)||(!legacyOfflineReport&&d.invoices.some(i=>!Object.prototype.hasOwnProperty.call(i,'batchId')))){throw Error('Batch metadata is missing. Reload Daily Sale Summary to get the new data source.');}allInvoices=d.invoices;setSaleLocationNames(d.locations);setSaleMode(saleMode);$('syncStatus').textContent=`Updated • ${allInvoices.length} invoices`}catch(e){allInvoices=[];groups=[];filteredGroups=[];renderGroups();showError(e.message||'Could not load invoice history.');$('summaryBody').innerHTML='<tr><td colspan="11" class="empty">Could not load Daily Sale Summary.</td></tr>'; $('syncStatus').textContent='Load failed'}finally{if(manual){btn.disabled=false;btn.textContent='↻ Refresh'}}}
+async function loadInvoices(manual=false){if(saleListLoading)return;saleListLoading=true;const btn=$('refreshBtn');btn.disabled=true;$('bbSaleLoadMore').disabled=true;if(manual){btn.textContent='Refreshing…'}showError('');$('syncStatus').textContent='Loading Invoice History…';try{const d=await api({action:'invoiceList'});if(!Array.isArray(d.invoices)||(!legacyOfflineReport&&d.invoices.some(i=>!Object.prototype.hasOwnProperty.call(i,'batchId')))){throw Error('Batch metadata is missing. Reload Daily Sale Summary to get the new data source.');}allInvoices=d.invoices;saleGroupCache.clear();setSaleLocationNames(d.locations);setSaleMode(saleMode);$('syncStatus').textContent=`Updated • ${allInvoices.length} invoices`}catch(e){allInvoices=[];groups=[];filteredGroups=[];saleGroupCache.clear();renderGroups();showError(e.message||'Could not load invoice history.');$('summaryBody').innerHTML='<tr><td colspan="11" class="empty">Could not load Daily Sale Summary.</td></tr>'; $('syncStatus').textContent='Load failed'}finally{saleListLoading=false;btn.disabled=false;btn.textContent='↻ Refresh';updateSalePageFoot()}}
 function moneyForCurrency(v,c){return String(c||'USD').toUpperCase()==='KHR'?khr(v):usd(v)}
 function combinedMoney(usdValue,khrValue){
   const parts=[];
@@ -870,6 +902,7 @@ function setupSaleV2(){
   if(media.addEventListener)media.addEventListener('change',fit);
   else if(media.addListener)media.addListener(fit);
   filter.addEventListener('toggle',updateSaleFilterHint);
+  if(!legacyOfflineReport)window.addEventListener('scroll',onSaleListScroll,{passive:true});
 }
 async function readySaleFonts(){
   if(document.fonts&&document.fonts.ready)await document.fonts.ready;
