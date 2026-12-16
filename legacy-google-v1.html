@@ -559,6 +559,7 @@ html,body,input,select,textarea,td{font-family:Arial,Helvetica,'Noto Sans Khmer'
     <div class="card"><small>USD Equivalent</small><strong id="cardDailyUsd">$0.00</strong></div>
   </div>
   <div class="panel">
+    <div style="display:flex;gap:8px;flex-wrap:wrap;padding:10px 14px;border-bottom:1px solid var(--line)"><button type="button" class="btn primary" id="batchModeBtn" onclick="setSaleMode('batch')">Batch Sale</button><button type="button" class="btn secondary" id="directModeBtn" onclick="setSaleMode('direct')">Direct Sale</button><span id="bbSaleModeHint" style="align-self:center;font-size:12px"></span></div>
     <details class="bb-sale-filters" id="bbSaleFilters" open><summary><span>Filters</span><span class="bb-sale-filter-hint" id="bbSaleFilterHint">All sales · Hide filters ▴</span></summary><div class="filters">
       <label class="bb-sale-date"><span>From date</span><input type="date" id="dateFrom" onchange="applyFilters()" title="Date From"></label>
       <label class="bb-sale-date"><span>To date</span><input type="date" id="dateTo" onchange="applyFilters()" title="Date To"></label>
@@ -569,7 +570,7 @@ html,body,input,select,textarea,td{font-family:Arial,Helvetica,'Noto Sans Khmer'
     </div></details>
     <div class="tablewrap">
       <table class="bb-summary-table">
-        <thead><tr><th>Sale Date</th><th>Salesman</th><th>Location</th><th class="center">Invoice Range</th><th class="money">Total Sale USD</th><th class="money">Total Sale KHR</th><th class="money">Avg. KHR Rate</th><th class="money">Daily Sale in USD</th><th class="money">Receivable USD</th><th class="money">Receivable KHR</th><th>Action</th></tr></thead>
+        <thead><tr><th id="bbSaleDateHeading">Batch Date / Selling Period</th><th>Salesman</th><th>Location</th><th class="center">Invoice Range</th><th class="money">Total Sale USD</th><th class="money">Total Sale KHR</th><th class="money">Avg. KHR Rate</th><th class="money">Daily Sale in USD</th><th class="money">Receivable USD</th><th class="money">Receivable KHR</th><th>Action</th></tr></thead>
         <tbody id="summaryBody"><tr><td colspan="11" class="empty">Loading Daily Sale Summary...</td></tr></tbody>
       </table>
     </div>
@@ -649,7 +650,13 @@ function setSaleLocationNames(locations){
   saleLocationNames=new Map((Array.isArray(locations)?locations:[]).map(x=>[String(x.locationCode||x.location_code||'').trim().toLowerCase(),String(x.locationName||x.location_name||'').trim()]).filter(x=>x[0]&&x[1]));
 }
 function saleLocationName(code){return saleLocationNames.get(String(code||'').trim().toLowerCase())||String(code||'-');}
-function groupKey(inv){return [dateOnly(inv.invoiceDate),String(inv.salesperson||'').trim(),String(inv.locationCode||'').trim()].join('|||')}
+let saleMode='batch';
+function dailyKey(inv){return JSON.stringify([dateOnly(inv.invoiceDate),String(inv.salespersonStaffId||inv.salesperson||'').trim(),String(inv.locationCode||'').trim()])}
+function groupKey(inv){return saleMode==='batch'?'batch:'+String(inv.batchId):'direct:'+dailyKey(inv)}
+function setSaleMode(mode){saleMode=mode==='direct'?'direct':'batch';$('batchModeBtn').className='btn '+(saleMode==='batch'?'primary':'secondary');$('directModeBtn').className='btn '+(saleMode==='direct'?'primary':'secondary');$('bbSaleDateHeading').textContent=saleMode==='batch'?'Batch Date / Selling Period':'Sale Date';$('bbSaleModeHint').textContent=saleMode==='batch'?'Filter by allocation date; includes all selling dates.':'Filter by invoice selling date.';$('dateFrom').title=saleMode==='batch'?'Batch date from':'Sale date from';$('dateTo').title=saleMode==='batch'?'Batch date to':'Sale date to';buildGroups();}
+function groupDateLabel(g){return g.batchId?'Batch '+displaySaleDate(g.saleDate)+' · '+g.sellingPeriod:displaySaleDate(g.saleDate)}
+function groupDateHeading(g){return g.batchId?'Batch / Selling Period':'Sale Date'}
+function reportName(g){return g.batchId?'Batch Sale Summary':'Daily Sale Summary'}
 function invoiceCompare(a,b){return String(a||'').localeCompare(String(b||''),undefined,{numeric:true,sensitivity:'base'})}
 function getInvoiceRange(invoices){
   const sorted=(invoices||[]).slice().sort(function(a,b){return invoiceCompare(a.invoiceNo,b.invoiceNo)});
@@ -661,15 +668,30 @@ function getInvoiceRange(invoices){
 function calculateGroup(list){
   const first=list[0]||{};let totalUSD=0,totalKHR=0,recvUSD=0,recvKHR=0;const khrRates=[];let khrMissingRate=false;
   list.forEach(inv=>{const c=String(inv.currency||'USD').toUpperCase();const grand=num(inv.grandTotal),out=num(inv.outstanding);if(c==='KHR'){totalKHR+=grand;recvKHR+=out;const r=num(inv.exchangeRate);if(r>0)khrRates.push(r);else khrMissingRate=true}else{totalUSD+=grand;recvUSD+=out}});
-  const avgRate=khrRates.length?khrRates.reduce((a,b)=>a+b,0)/khrRates.length:0;
+  let avgRate=khrRates.length?khrRates.reduce((a,b)=>a+b,0)/khrRates.length:0;
   const hasKHR=totalKHR!==0 || list.some(i=>String(i.currency||'').toUpperCase()==='KHR');
-  const rateComplete=!hasKHR || (!khrMissingRate && khrRates.length===list.filter(i=>String(i.currency||'').toUpperCase()==='KHR').length);
-  const convertedKHR=(hasKHR&&avgRate>0&&rateComplete)?totalKHR/avgRate:0;
+  let rateComplete=!hasKHR || (!khrMissingRate && khrRates.length===list.filter(i=>String(i.currency||'').toUpperCase()==='KHR').length);
+  let convertedKHR=(hasKHR&&avgRate>0&&rateComplete)?totalKHR/avgRate:0;
+  // In batch mode preserve the existing daily conversion before summing.
+  if(saleMode==='batch'&&hasKHR){
+    const daily=new Map();
+    for(const inv of list){if(String(inv.currency||'USD').toUpperCase()!=='KHR')continue;const key=dailyKey(inv);if(!daily.has(key))daily.set(key,[]);daily.get(key).push(inv);}
+    convertedKHR=0;
+    for(const items of daily.values()){
+      const rates=items.map(i=>num(i.exchangeRate));
+      if(rates.some(r=>r<=0)){rateComplete=false;break;}
+      convertedKHR+=items.reduce((sum,i)=>sum+num(i.grandTotal),0)/(rates.reduce((a,b)=>a+b,0)/rates.length);
+    }
+    if(rateComplete&&convertedKHR!==0)avgRate=totalKHR/convertedKHR;
+  }
   const dailySaleUSD=rateComplete?(totalUSD+convertedKHR):null;
   const sortedInvoices=list.slice().sort(function(a,b){return invoiceCompare(a.invoiceNo,b.invoiceNo)});
-  return {key:groupKey(first),saleDate:dateOnly(first.invoiceDate),salesman:String(first.salesperson||'').trim()||'-',locationCode:String(first.locationCode||'').trim()||'-',invoiceCount:list.length,invoiceRange:getInvoiceRange(sortedInvoices),totalUSD,totalKHR,recvUSD,recvKHR,avgRate,rateComplete,dailySaleUSD,invoices:sortedInvoices};
+  const dates=[...new Set(list.map(i=>dateOnly(i.invoiceDate)))].filter(Boolean).sort();
+  const batchId=saleMode==='batch'?String(first.batchId||''):'';
+  const sellingPeriod=dates.length?displaySaleDate(dates[0])+(dates.length>1?' – '+displaySaleDate(dates.at(-1)):''):'—';
+  return {key:groupKey(first),batchId,sellingPeriod,saleDate:batchId?dateOnly(first.batchDate):dateOnly(first.invoiceDate),salesman:String((batchId&&first.batchSalesman)||first.salesperson||'').trim()||'-',locationCode:String((batchId&&first.batchLocationCode)||first.locationCode||'').trim()||'-',invoiceCount:list.length,invoiceRange:getInvoiceRange(sortedInvoices),totalUSD,totalKHR,recvUSD,recvKHR,avgRate,rateComplete,dailySaleUSD,invoices:sortedInvoices};
 }
-function buildGroups(){const map=new Map();allInvoices.forEach(inv=>{const key=groupKey(inv);if(!map.has(key))map.set(key,[]);map.get(key).push(inv)});groups=[...map.values()].map(calculateGroup).sort((a,b)=>b.saleDate.localeCompare(a.saleDate)||a.salesman.localeCompare(b.salesman)||a.locationCode.localeCompare(b.locationCode));populateFilters();applyFilters()}
+function buildGroups(){const map=new Map();allInvoices.filter(inv=>saleMode==='batch'?!!inv.batchId:!inv.batchId).forEach(inv=>{const key=groupKey(inv);if(!map.has(key))map.set(key,[]);map.get(key).push(inv)});groups=[...map.values()].map(calculateGroup).sort((a,b)=>b.saleDate.localeCompare(a.saleDate)||a.salesman.localeCompare(b.salesman)||a.locationCode.localeCompare(b.locationCode));populateFilters();applyFilters()}
 function populateFilters(){const sales=[...new Set(groups.map(g=>g.salesman).filter(v=>v&&v!=='-'))].sort();const locs=[...new Set(groups.map(g=>g.locationCode).filter(v=>v&&v!=='-'))].sort();const s=$('salesmanFilter'),l=$('locationFilter'),sv=s.value,lv=l.value;s.innerHTML='<option value="">All Salesmen</option>'+sales.map(v=>`<option value="${esc(v)}">${esc(v)}</option>`).join('');l.innerHTML='<option value="">All Locations</option>'+locs.map(v=>`<option value="${esc(v)}">${esc(saleLocationName(v))}</option>`).join('');if(sales.includes(sv))s.value=sv;if(locs.includes(lv))l.value=lv}
 function applyFilters(){const f=$('dateFrom').value,t=$('dateTo').value,s=$('salesmanFilter').value,l=$('locationFilter').value;filteredGroups=groups.filter(g=>(!f||g.saleDate>=f)&&(!t||g.saleDate<=t)&&(!s||g.salesman===s)&&(!l||g.locationCode===l));renderGroups()}
 function renderGroups(){
@@ -678,11 +700,11 @@ function renderGroups(){
   const totalUsd=filteredGroups.reduce((x,g)=>x+g.totalUSD,0),totalKhr=filteredGroups.reduce((x,g)=>x+g.totalKHR,0);const allComplete=filteredGroups.every(g=>g.rateComplete);const dailyUsd=filteredGroups.reduce((x,g)=>x+(g.dailySaleUSD==null?0:g.dailySaleUSD),0);
   $('cardUsd').textContent=usd(totalUsd);$('cardKhr').textContent=khr(totalKhr);$('cardDailyUsd').textContent=allComplete?usd(dailyUsd):'Rate Missing';
   if(!filteredGroups.length){$('summaryBody').innerHTML='<tr><td colspan="11" class="empty">No Daily Sale groups found.</td></tr>';return}
-  $('summaryBody').innerHTML=filteredGroups.map(g=>`<tr><td><strong>${esc(displaySaleDate(g.saleDate))}</strong></td><td>${esc(g.salesman)}</td><td><span class="bb-overview-location"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 10c0 5-8 11-8 11S4 15 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.5"/></svg><strong>${esc(saleLocationName(g.locationCode))}</strong></span></td><td class="center"><strong>${esc(g.invoiceRange)}</strong><small class="bb-overview-invoice-count">${g.invoiceCount} invoices</small></td><td class="money">${usd(g.totalUSD)}</td><td class="money">${khr(g.totalKHR)}</td><td class="money ${g.rateComplete?'':'warn'}">${g.totalKHR? (g.rateComplete?rate(g.avgRate):'Missing Rate'):'-'}</td><td class="money daily-key">${g.dailySaleUSD==null?'—':usd(g.dailySaleUSD)}</td><td class="money">${usd(g.recvUSD)}</td><td class="money">${khr(g.recvKHR)}</td><td><button class="btn primary" onclick="openPreview(${esc(JSON.stringify(g.key))})">Preview</button></td></tr>`).join('');
+  $('summaryBody').innerHTML=filteredGroups.map(g=>`<tr><td><strong>${esc(displaySaleDate(g.saleDate)||'Unknown batch date')}</strong>${g.batchId?'<small class="bb-overview-invoice-count">'+esc(g.batchId)+' · '+esc(g.sellingPeriod)+'</small>':''}</td><td>${esc(g.salesman)}</td><td><span class="bb-overview-location"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 10c0 5-8 11-8 11S4 15 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.5"/></svg><strong>${esc(saleLocationName(g.locationCode))}</strong></span></td><td class="center"><strong>${esc(g.invoiceRange)}</strong><small class="bb-overview-invoice-count">${g.invoiceCount} invoices</small></td><td class="money">${usd(g.totalUSD)}</td><td class="money">${khr(g.totalKHR)}</td><td class="money ${g.rateComplete?'':'warn'}">${g.totalKHR? (g.rateComplete?rate(g.avgRate):'Missing Rate'):'-'}</td><td class="money daily-key">${g.dailySaleUSD==null?'—':usd(g.dailySaleUSD)}</td><td class="money">${usd(g.recvUSD)}</td><td class="money">${khr(g.recvKHR)}</td><td><button class="btn primary" onclick="openPreview(${esc(JSON.stringify(g.key))})">Preview</button></td></tr>`).join('');
   labelSaleCells('summaryBody',['Sale date','Salesman','Location','Invoice range','Sale USD','Sale KHR','Avg. KHR rate','USD equivalent','Receivable USD','Receivable KHR','Action']);
 }
 function clearFilters(){$('dateFrom').value='';$('dateTo').value='';$('salesmanFilter').value='';$('locationFilter').value='';applyFilters()}
-async function loadInvoices(manual=false){const btn=$('refreshBtn');if(manual){btn.disabled=true;btn.textContent='Refreshing…'}showError('');$('syncStatus').textContent='Loading Invoice History…';try{const d=await api({action:'invoiceList'});allInvoices=Array.isArray(d.invoices)?d.invoices:[];setSaleLocationNames(d.locations);buildGroups();$('syncStatus').textContent=`Updated • ${allInvoices.length} invoices`}catch(e){showError(e.message||'Could not load invoice history.');$('summaryBody').innerHTML='<tr><td colspan="11" class="empty">Could not load Daily Sale Summary.</td></tr>'; $('syncStatus').textContent='Load failed'}finally{if(manual){btn.disabled=false;btn.textContent='↻ Refresh'}}}
+async function loadInvoices(manual=false){const btn=$('refreshBtn');if(manual){btn.disabled=true;btn.textContent='Refreshing…'}showError('');$('syncStatus').textContent='Loading Invoice History…';try{const d=await api({action:'invoiceList'});allInvoices=Array.isArray(d.invoices)?d.invoices:[];setSaleLocationNames(d.locations);setSaleMode(saleMode);$('syncStatus').textContent=`Updated • ${allInvoices.length} invoices`}catch(e){showError(e.message||'Could not load invoice history.');$('summaryBody').innerHTML='<tr><td colspan="11" class="empty">Could not load Daily Sale Summary.</td></tr>'; $('syncStatus').textContent='Load failed'}finally{if(manual){btn.disabled=false;btn.textContent='↻ Refresh'}}}
 function moneyForCurrency(v,c){return String(c||'USD').toUpperCase()==='KHR'?khr(v):usd(v)}
 function combinedMoney(usdValue,khrValue){
   const parts=[];
@@ -732,14 +754,14 @@ function buildCustomerRows(invoices){
 }
 function invoiceActionHtml(row){
   if(row.invoices.length===1){
-    const no=String(row.invoices[0].invoiceNo||'');
-    return '<button class="btn secondary" onclick=\'openInvoicePreview('+JSON.stringify(no)+')\'>View Invoice</button>';
+    const inv=row.invoices[0];
+    return '<button class="btn secondary" onclick="openInvoicePreview('+esc(JSON.stringify(inv.invoiceNo))+','+esc(JSON.stringify(inv.invoiceId))+')">View Invoice</button>';
   }
   const opts=row.invoices.map(function(inv){
     const no=String(inv.invoiceNo||'');
-    return '<option value="'+esc(no)+'">'+esc(no)+'</option>';
+    return '<option value="'+esc(inv.invoiceId)+'" data-no="'+esc(no)+'">'+esc(no)+'</option>';
   }).join('');
-  return '<select class="invoice-picker" onchange="if(this.value){openInvoicePreview(this.value);this.selectedIndex=0}"><option value="">View '+row.invoices.length+' Invoices</option>'+opts+'</select>';
+  return '<select class="invoice-picker" onchange="if(this.value){openInvoicePreview(this.selectedOptions[0].dataset.no,this.value);this.selectedIndex=0}"><option value="">View '+row.invoices.length+' Invoices</option>'+opts+'</select>';
 }
 function compactSaleCustomers(invoices){
   const map=new Map();
@@ -769,22 +791,22 @@ function renderCustomerRows(){
   }
   $('previewBody').innerHTML=currentCustomerRows.map(function(row){
     const products=row.products.length?row.products.map(esc).join(', '):'<span class="warn">Product detail unavailable</span>';
-    const customerLabel=(row.invoiceNo?'<strong>'+esc(row.invoiceNo)+'</strong> — ':'')+esc(row.customer);
+    const customerLabel=(row.invoiceNo?'<strong>'+esc(row.invoiceNo)+'</strong> — ':'')+esc(row.customer)+(currentGroup?.batchId?'<br><small>'+esc(displaySaleDate(row.invoices[0]?.invoiceDate))+'</small>':'');
     return '<tr><td>'+customerLabel+'</td><td class="sold-products">'+products+'</td><td>'+esc(Array.from(row.payments).join(', '))+'</td><td class="money">'+combinedMoney(row.totalUSD,row.totalKHR)+'</td><td class="money">'+combinedMoney(row.outUSD,row.outKHR)+'</td><td>'+esc(Array.from(row.statuses).join(', '))+'</td><td>'+invoiceActionHtml(row)+'</td></tr>';
   }).join('');
   labelSaleCells('previewBody',['Invoice / Customer','Sold products','Payment','Grand total','Outstanding','Status','Action']);
 }
 function renderPreviewTotals(g){
   const converted=g.dailySaleUSD==null?null:(g.totalKHR?g.totalKHR/g.avgRate:0);
-  $('previewTotals').innerHTML='<div class="total-row"><span>Total Sale in USD</span><strong>'+usd(g.totalUSD)+'</strong></div><div class="total-row"><span>Total Sale in KHR</span><strong>'+khr(g.totalKHR)+'</strong></div><div class="total-row"><span>Average KHR Exchange Rate</span><strong class="'+(g.rateComplete?'':'warn')+'">'+(g.totalKHR?(g.rateComplete?rate(g.avgRate):'Missing Exchange Rate'):'-')+'</strong></div><div class="total-row"><span>KHR Converted to USD</span><strong>'+(converted==null?'—':usd(converted))+'</strong></div><div class="total-row key"><span>Daily Sale in USD</span><strong>'+(g.dailySaleUSD==null?'—':usd(g.dailySaleUSD))+'</strong></div><div class="total-row recv"><span>Total Receivable USD</span><strong>'+usd(g.recvUSD)+'</strong></div><div class="total-row recv"><span>Total Receivable KHR</span><strong>'+khr(g.recvKHR)+'</strong></div>';
+  $('previewTotals').innerHTML='<div class="total-row"><span>Total Sale in USD</span><strong>'+usd(g.totalUSD)+'</strong></div><div class="total-row"><span>Total Sale in KHR</span><strong>'+khr(g.totalKHR)+'</strong></div><div class="total-row"><span>'+(g.batchId?'Effective KHR Exchange Rate':'Average KHR Exchange Rate')+'</span><strong class="'+(g.rateComplete?'':'warn')+'">'+(g.totalKHR?(g.rateComplete?rate(g.avgRate):'Missing Exchange Rate'):'-')+'</strong></div><div class="total-row"><span>KHR Converted to USD</span><strong>'+(converted==null?'—':usd(converted))+'</strong></div><div class="total-row key"><span>Daily Sale in USD</span><strong>'+(g.dailySaleUSD==null?'—':usd(g.dailySaleUSD))+'</strong></div><div class="total-row recv"><span>Total Receivable USD</span><strong>'+usd(g.recvUSD)+'</strong></div><div class="total-row recv"><span>Total Receivable KHR</span><strong>'+khr(g.recvKHR)+'</strong></div>';
 }
 async function openPreview(key){
   setSaleFunctionsOpen(false);
   currentGroup=groups.find(function(g){return g.key===key});
   if(!currentGroup)return;
   const g=currentGroup;
-  $('previewSubtitle').textContent=displaySaleDate(g.saleDate)+' • '+g.salesman+' • '+saleLocationName(g.locationCode);
-  $('previewMeta').innerHTML='<div class="meta-box"><small>Sale Date</small><strong>'+esc(displaySaleDate(g.saleDate))+'</strong></div><div class="meta-box"><small>Salesman</small><strong>'+esc(g.salesman)+'</strong></div><div class="meta-box"><small>Location</small><strong>'+esc(saleLocationName(g.locationCode))+'</strong></div><div class="meta-box"><small>Invoice Range</small><strong>'+esc(g.invoiceRange)+'</strong><br><small>'+g.invoiceCount+' invoices</small></div>';
+  $('previewSubtitle').textContent=groupDateLabel(g)+' • '+g.salesman+' • '+saleLocationName(g.locationCode);
+  $('previewMeta').innerHTML='<div class="meta-box"><small>'+groupDateHeading(g)+'</small><strong>'+esc(groupDateLabel(g))+'</strong></div><div class="meta-box"><small>Salesman</small><strong>'+esc(g.salesman)+'</strong></div><div class="meta-box"><small>Location</small><strong>'+esc(saleLocationName(g.locationCode))+'</strong></div><div class="meta-box"><small>Invoice Range</small><strong>'+esc(g.invoiceRange)+'</strong><br><small>'+g.invoiceCount+' invoices</small></div>';
   $('previewBody').innerHTML='<tr><td colspan="7" class="empty">Loading invoice products…</td></tr>';
   renderPreviewTotals(g);
   renderCompactSaleCustomers(g);
@@ -799,7 +821,9 @@ async function openPreview(key){
     const d=await api({action:'dailySaleItems',invoiceIds:invoiceIds});
     if(!currentGroup||currentGroup.key!==key)return;
     const details=Array.isArray(d.invoices)?d.invoices:[];
-    currentCustomerRows=buildCustomerRows(details.length?details:g.invoices);
+    const byId=new Map(details.map(i=>[String(i.invoiceId),i]));
+    if(g.invoices.some(i=>!byId.has(String(i.invoiceId))))throw Error('Some invoice details are missing; refresh before generating the report.');
+    currentCustomerRows=buildCustomerRows(g.invoices.map(i=>({...i,...byId.get(String(i.invoiceId)),invoiceDate:i.invoiceDate,invoiceId:i.invoiceId})));
     renderCustomerRows();
     $('previewSummaryBtn').disabled=false;
     $('shareTelegramBtn').disabled=false;
@@ -854,8 +878,8 @@ function buildDigitalSalePages(g,rows){
   const pages=[],maxHeight=1120;
   function makePage(){
     const page=document.createElement('div');page.className='bb-digital-report';
-    page.innerHTML='<h1>BIG BROTHER</h1><div class="bb-report-subtitle">Daily Sale Summary</div>'+
-      '<div class="bb-report-meta"><div><small>Sale Date</small><strong>'+esc(displaySaleDate(g.saleDate))+'</strong></div>'+
+    page.innerHTML='<h1>BIG BROTHER</h1><div class="bb-report-subtitle">'+reportName(g)+'</div>'+
+      '<div class="bb-report-meta"><div><small>'+groupDateHeading(g)+'</small><strong>'+esc(groupDateLabel(g))+'</strong></div>'+
       '<div><small>Location</small><strong>'+esc(saleLocationName(g.locationCode))+'</strong></div>'+
       '<div class="bb-report-range"><small>Salesman</small><strong>'+esc(g.salesman)+'</strong></div>'+
       '<div class="bb-report-range"><small>Invoice Range · '+g.invoiceCount+' invoices</small><strong>'+esc(g.invoiceRange)+'</strong></div></div>'+
@@ -864,7 +888,7 @@ function buildDigitalSalePages(g,rows){
   }
   function makeRow(row,i){
     const item=document.createElement('article');item.className='bb-report-row';
-    item.innerHTML='<small>'+esc(row.invoiceNo||('Invoice '+(i+1)))+'</small><h3>'+esc(row.customer)+'</h3>'+
+    item.innerHTML='<small>'+esc(row.invoiceNo||('Invoice '+(i+1)))+(g.batchId?' · '+esc(displaySaleDate(row.invoices[0]?.invoiceDate)):'')+'</small><h3>'+esc(row.customer)+'</h3>'+
       (row.products.length?row.products.map(function(p){return '<div class="bb-report-product">'+esc(p)+'</div>';}).join(''):'<div class="bb-report-product">Product detail unavailable</div>')+
       '<div class="bb-report-row-foot"><div class="bb-report-state">'+esc(Array.from(row.payments).join(', '))+' · '+esc(Array.from(row.statuses).join(', '))+
       '<div>Outstanding: '+combinedMoney(row.outUSD,row.outKHR)+'</div></div><div><small>Grand Total</small><strong>'+combinedMoney(row.totalUSD,row.totalKHR)+'</strong></div></div>';
@@ -895,7 +919,7 @@ async function renderDigitalSaleCanvas(report){
   return window.html2canvas(report,{scale:scale,backgroundColor:'#ffffff',useCORS:true,logging:false});
 }
 function saleDigitalFilename(g,i,count,ext){
-  return 'BIG_BROTHER_Daily_Sale_'+safeFilePart(g.saleDate)+'_'+safeFilePart(g.salesman)+'_'+safeFilePart(g.locationCode)+(count>1?'_part_'+(i+1)+'_of_'+count:'')+'.'+ext;
+  return 'BIG_BROTHER_Daily_Sale_'+safeFilePart(g.batchId||g.saleDate)+'_'+safeFilePart(g.salesman)+'_'+safeFilePart(g.locationCode)+(count>1?'_part_'+(i+1)+'_of_'+count:'')+'.'+ext;
 }
 
 function buildDailySaleReport(){
@@ -903,11 +927,11 @@ function buildDailySaleReport(){
   const g=currentGroup;
   const rows=currentCustomerRows.map(function(row,index){
     const products=row.products.length?row.products.map(esc).join(', '):'-';
-    return '<tr><td class="center">'+(index+1)+'</td><td><strong>'+esc(row.customer)+'</strong></td><td>'+products+'</td><td class="money">'+combinedMoney(row.totalUSD,row.totalKHR)+'</td><td>'+esc(Array.from(row.statuses).join(', '))+'</td></tr>';
+    return '<tr><td class="center">'+(index+1)+'</td><td><strong>'+esc(row.customer)+'</strong>'+(g.batchId?'<br><small>'+esc(displaySaleDate(row.invoices[0]?.invoiceDate))+' · '+esc(row.invoiceNo)+'</small>':'')+'</td><td>'+products+'</td><td class="money">'+combinedMoney(row.totalUSD,row.totalKHR)+'</td><td>'+esc(Array.from(row.statuses).join(', '))+'</td></tr>';
   }).join('');
   const report=document.createElement('div');
   report.className='download-report';
-  report.innerHTML='<h1>BIG BROTHER</h1><div class="report-sub">Daily Sale Summary</div><div class="report-meta"><div><small>Sale Date</small><br><strong>'+esc(displaySaleDate(g.saleDate))+'</strong></div><div><small>Salesman</small><br><strong>'+esc(g.salesman)+'</strong></div><div><small>Location</small><br><strong>'+esc(saleLocationName(g.locationCode))+'</strong></div><div><small>Invoice Range</small><br><strong>'+esc(g.invoiceRange)+'</strong><br><small>'+g.invoiceCount+' invoices</small></div></div><table><colgroup><col style="width:6%"><col style="width:18%"><col style="width:49%"><col style="width:17%"><col style="width:10%"></colgroup><thead><tr><th class="center">No.</th><th>Customer</th><th>Sold Products</th><th>Grand Total</th><th>Status</th></tr></thead><tbody>'+rows+'</tbody></table><div class="report-totals totals">'+reportTotalsHtml(g)+'</div>';
+  report.innerHTML='<h1>BIG BROTHER</h1><div class="report-sub">'+reportName(g)+'</div><div class="report-meta"><div><small>'+groupDateHeading(g)+'</small><br><strong>'+esc(groupDateLabel(g))+'</strong></div><div><small>Salesman</small><br><strong>'+esc(g.salesman)+'</strong></div><div><small>Location</small><br><strong>'+esc(saleLocationName(g.locationCode))+'</strong></div><div><small>Invoice Range</small><br><strong>'+esc(g.invoiceRange)+'</strong><br><small>'+g.invoiceCount+' invoices</small></div></div><table><colgroup><col style="width:6%"><col style="width:18%"><col style="width:49%"><col style="width:17%"><col style="width:10%"></colgroup><thead><tr><th class="center">No.</th><th>Customer</th><th>Sold Products</th><th>Grand Total</th><th>Status</th></tr></thead><tbody>'+rows+'</tbody></table><div class="report-totals totals">'+reportTotalsHtml(g)+'</div>';
   document.body.appendChild(report);
   return report;
 }
@@ -922,7 +946,7 @@ function buildDailySalePdfPages(){
     const startIndex=pageIndex*rowsPerPage;
     const rows=slice.map(function(row,localIndex){
       const products=row.products.length?row.products.map(esc).join(', '):'-';
-      return '<tr><td class="center">'+(startIndex+localIndex+1)+'</td><td><strong>'+esc(row.customer)+'</strong></td><td>'+products+'</td><td class="money">'+combinedMoney(row.totalUSD,row.totalKHR)+'</td><td>'+esc(Array.from(row.statuses).join(', '))+'</td></tr>';
+      return '<tr><td class="center">'+(startIndex+localIndex+1)+'</td><td><strong>'+esc(row.customer)+'</strong>'+(g.batchId?'<br><small>'+esc(displaySaleDate(row.invoices[0]?.invoiceDate))+' · '+esc(row.invoiceNo)+'</small>':'')+'</td><td>'+products+'</td><td class="money">'+combinedMoney(row.totalUSD,row.totalKHR)+'</td><td>'+esc(Array.from(row.statuses).join(', '))+'</td></tr>';
     }).join('');
     const report=document.createElement('div');
     report.className='download-report pdf-page';
@@ -930,9 +954,9 @@ function buildDailySalePdfPages(){
     const pageHeader=pageIndex===0
       ? '<div class="report-page-info"><strong>BIG BROTHER — Daily Sale Summary</strong><span>Page 1 / '+pageCount+'</span></div>'+
         '<h1>BIG BROTHER</h1>'+
-        '<div class="report-sub">Daily Sale Summary</div>'+
+        '<div class="report-sub">'+reportName(g)+'</div>'+
         '<div class="report-meta">'+
-          '<div><small>Sale Date</small><br><strong>'+esc(displaySaleDate(g.saleDate))+'</strong></div>'+
+          '<div><small>'+groupDateHeading(g)+'</small><br><strong>'+esc(groupDateLabel(g))+'</strong></div>'+
           '<div><small>Salesman</small><br><strong>'+esc(g.salesman)+'</strong></div>'+
           '<div><small>Location</small><br><strong>'+esc(saleLocationName(g.locationCode))+'</strong></div>'+
           '<div><small>Invoice Range</small><br><strong>'+esc(g.invoiceRange)+'</strong><br><small>'+g.invoiceCount+' invoices</small></div>'+
@@ -1072,7 +1096,7 @@ async function downloadDailySaleSummary(){
       const data=canvas.toDataURL('image/jpeg',0.97);
       pdf.addImage(data,'JPEG',x,margin,imgW,imgH,undefined,'FAST');
     }
-    pdf.save('BIG_BROTHER_Daily_Sale_'+safeFilePart(g.saleDate)+'_'+safeFilePart(g.salesman)+'_'+safeFilePart(g.locationCode)+'.pdf');
+    pdf.save('BIG_BROTHER_Daily_Sale_'+safeFilePart(g.batchId||g.saleDate)+'_'+safeFilePart(g.salesman)+'_'+safeFilePart(g.locationCode)+'.pdf');
   }catch(error){
     console.error(error);
     alert(error.message||'Could not download Daily Sale Summary.');
@@ -1202,7 +1226,7 @@ function fitDailyInvoice(){
   sheet.style.transform='scale('+scale+')';
   stage.classList.add('bb-ready');
 }
-async function openInvoicePreview(invoiceNo){
+async function openInvoicePreview(invoiceNo,invoiceId){
   const token=++dailyInvoiceToken;
   $('invoiceOverlay').classList.remove('hidden');
   $('invoicePreviewSubtitle').textContent=invoiceNo;
@@ -1215,7 +1239,7 @@ async function openInvoicePreview(invoiceNo){
   }
   window.addEventListener('resize',fitDailyInvoice);
   try{
-    const d=await api({action:'invoiceDetail',invoiceNo});const inv=d.invoice||d;
+    const d=await api({action:'invoiceDetail',invoiceNo,invoiceId});const inv=d.invoice||d;
     if(token!==dailyInvoiceToken)return;
     if(!inv||!inv.invoiceNo)throw new Error('Invoice detail was not returned.');
     renderInvoice(inv);await readySaleFonts();if(token===dailyInvoiceToken)fitDailyInvoice();
