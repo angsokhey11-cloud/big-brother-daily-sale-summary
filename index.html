@@ -10,13 +10,13 @@
 <script>
 (async function(){
   try{
-    const [response,adapterResponse]=await Promise.all([fetch('legacy-google-v1.html?v=20261217-report-page15',{cache:'no-store'}),fetch('supabase-daily-sales-adapter.js?v=20261217-report-page15',{cache:'no-store'})]);
+    const [response,adapterResponse]=await Promise.all([fetch('legacy-google-v1.html?v=20261217-fast-summary3',{cache:'no-store'}),fetch('supabase-daily-sales-adapter.js?v=20261217-fast-summary3',{cache:'no-store'})]);
     if(!response.ok)throw new Error('Could not load Daily Sale Summary source.');
     let html=await response.text();
 
     if(!adapterResponse.ok)throw new Error('Could not load batch sales adapter.');
     const adapterCode=await adapterResponse.text();
-    if(!adapterCode.includes('batchSourceVersion:2'))throw new Error('Old sales adapter received. Reopen the report.');
+    if(!adapterCode.includes('batchSourceVersion:3'))throw new Error('Old sales adapter received. Reopen the report.');
     const adapter='<scr'+'ipt>'+adapterCode.replace(/<\/script/gi,'<\\/script')+'</scr'+'ipt>';
     const headClose=html.toLowerCase().indexOf('</head>');
     if(headClose<0)throw new Error('Daily Sale Summary source is missing </head>.');
