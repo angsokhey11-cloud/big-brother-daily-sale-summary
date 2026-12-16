@@ -83,6 +83,8 @@
     const action=String(params.action||'');
     if(action==='invoiceList'){
       const result=await rpc('bb_daily_sale_grouped_source_v2');
+      if(!result?.success||!Array.isArray(result.invoices)||result.invoices.some(inv=>!Object.prototype.hasOwnProperty.call(inv,'batchId'))){throw new Error('Batch reporting data is unavailable. Refresh the report; no totals have been calculated.');}
+      result.batchSourceVersion=2;
       // A/R opening balance migration is collectible debt, never a Daily Sale.
       // Preserve it in Invoice History and Receivables; filter this report only.
       if(Array.isArray(result.invoices)){
@@ -131,5 +133,5 @@
     throw new Error('Unsupported Daily Sale Summary action: '+action);
   }
 
-  window.BBDailySalesAdapter={rpc,api};
+  window.BBDailySalesAdapter={rpc,api,batchSourceVersion:2};
 })();
