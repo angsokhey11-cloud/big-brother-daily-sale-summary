@@ -570,7 +570,7 @@ html,body,input,select,textarea,td{font-family:Arial,Helvetica,'Noto Sans Khmer'
     </div></details>
     <div class="tablewrap">
       <table class="bb-summary-table">
-        <thead><tr><th id="bbSaleDateHeading">Batch Date / Selling Period</th><th>Salesman</th><th>Location</th><th class="center">Invoice Range</th><th class="money">Total Sale USD</th><th class="money">Total Sale KHR</th><th class="money">Avg. KHR Rate</th><th class="money">Daily Sale in USD</th><th class="money">Receivable USD</th><th class="money">Receivable KHR</th><th>Action</th></tr></thead>
+        <thead><tr><th id="bbSaleDateHeading">Batch Date / Selling Period</th><th>Salesman</th><th>Location</th><th class="center">Invoice Range</th><th class="money">Total Sale USD</th><th class="money">Total Sale KHR</th><th class="money" id="bbSaleRateHeading">Effective KHR Rate</th><th class="money">Daily Sale in USD</th><th class="money">Receivable USD</th><th class="money">Receivable KHR</th><th>Action</th></tr></thead>
         <tbody id="summaryBody"><tr><td colspan="11" class="empty">Loading Daily Sale Summary...</td></tr></tbody>
       </table>
     </div>
@@ -651,10 +651,10 @@ function setSaleLocationNames(locations){
 }
 function saleLocationName(code){return saleLocationNames.get(String(code||'').trim().toLowerCase())||String(code||'-');}
 let saleMode='batch';
-function dailyKey(inv){return JSON.stringify([dateOnly(inv.invoiceDate),String(inv.salespersonStaffId||inv.salesperson||'').trim(),String(inv.locationCode||'').trim()])}
+function dailyKey(inv){return JSON.stringify([dateOnly(inv.invoiceDate),String(inv.salesperson||'').trim(),String(inv.locationCode||'').trim()])}
 function groupKey(inv){return saleMode==='batch'?'batch:'+String(inv.batchId):'direct:'+dailyKey(inv)}
-function setSaleMode(mode){saleMode=mode==='direct'?'direct':'batch';$('batchModeBtn').className='btn '+(saleMode==='batch'?'primary':'secondary');$('directModeBtn').className='btn '+(saleMode==='direct'?'primary':'secondary');$('bbSaleDateHeading').textContent=saleMode==='batch'?'Batch Date / Selling Period':'Sale Date';$('bbSaleModeHint').textContent=saleMode==='batch'?'Filter by allocation date; includes all selling dates.':'Filter by invoice selling date.';$('dateFrom').title=saleMode==='batch'?'Batch date from':'Sale date from';$('dateTo').title=saleMode==='batch'?'Batch date to':'Sale date to';buildGroups();}
-function groupDateLabel(g){return g.batchId?'Batch '+displaySaleDate(g.saleDate)+' · '+g.sellingPeriod:displaySaleDate(g.saleDate)}
+function setSaleMode(mode){saleMode=mode==='direct'?'direct':'batch';$('batchModeBtn').className='btn '+(saleMode==='batch'?'primary':'secondary');$('directModeBtn').className='btn '+(saleMode==='direct'?'primary':'secondary');$('bbSaleDateHeading').textContent=saleMode==='batch'?'Batch Date / Selling Period':'Sale Date';$('bbSaleRateHeading').textContent=saleMode==='batch'?'Effective KHR Rate':'Avg. KHR Rate';$('bbSaleModeHint').textContent=saleMode==='batch'?'Filter by allocation date; includes all selling dates.':'Filter by invoice selling date.';$('dateFrom').title=saleMode==='batch'?'Batch date from':'Sale date from';$('dateTo').title=saleMode==='batch'?'Batch date to':'Sale date to';buildGroups();}
+function groupDateLabel(g){return g.batchId?'Batch '+g.batchId+' · '+(displaySaleDate(g.saleDate)||'Unknown allocation date')+' · '+g.sellingPeriod:displaySaleDate(g.saleDate)}
 function groupDateHeading(g){return g.batchId?'Batch / Selling Period':'Sale Date'}
 function reportName(g){return g.batchId?'Batch Sale Summary':'Daily Sale Summary'}
 function invoiceCompare(a,b){return String(a||'').localeCompare(String(b||''),undefined,{numeric:true,sensitivity:'base'})}
