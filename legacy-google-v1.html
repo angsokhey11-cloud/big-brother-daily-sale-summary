@@ -546,6 +546,37 @@ html,body,input,select,textarea,td{font-family:Arial,Helvetica,'Noto Sans Khmer'
 .bb-overview-location{display:inline-flex;align-items:center;gap:5px;max-width:100%;vertical-align:middle}.bb-overview-location svg{flex:none;color:#52677f}.bb-overview-location strong{min-width:0;overflow-wrap:anywhere}
 
 #bbSalePageFoot{flex-wrap:wrap}#bbSaleLoadMore[hidden]{display:none!important}#bbSaleLoadMore{min-width:120px} @media(max-width:560px){#bbSaleLoadMore{order:3;width:100%}}
+
+/* Wide report workspace: native docking and PWA viewport determine available space. */
+#previewOverlay,#summaryPreviewOverlay{padding:0}
+#previewOverlay>.modal,#summaryPreviewOverlay>.modal{width:90vw;max-width:none;height:90dvh;max-height:90dvh;min-width:0;margin:auto}
+#previewOverlay .modal-actions{align-items:flex-start;flex-wrap:wrap;gap:8px}
+#previewOverlay .modal-title{flex:1 1 360px;min-width:0}
+#previewOverlay .modal-actions-right{flex:0 1 auto;max-width:100%;justify-content:flex-end}
+#previewOverlay .detail-card{padding:10px;min-width:0}
+#previewOverlay .preview-table{min-width:0;width:100%}
+#previewOverlay .preview-table th,#previewOverlay .preview-table td{white-space:normal;overflow-wrap:anywhere;padding:7px 8px}
+#previewOverlay .preview-table .sold-products{min-width:0;max-width:none;line-height:1.4;width:40%}
+#previewOverlay .preview-table .money{white-space:nowrap}
+.bb-sale-header-info{font-size:12px;line-height:1.5;overflow-wrap:anywhere}
+.bb-sale-report-header{display:flex;flex-wrap:wrap;gap:3px 18px;padding:6px 0 8px;margin:0 0 8px;border-bottom:1px solid #cbd6e3;color:#17304f;font-size:13px;line-height:1.4;font-weight:600;overflow-wrap:anywhere}
+.bb-sale-report-header span{min-width:0}
+.download-report.pdf-page{width:1120px;padding:20px 24px 22px}
+.download-report.pdf-page .report-page-info{margin-bottom:5px}
+.download-report.pdf-page h1{font-size:24px}
+.download-report.pdf-page .report-sub{margin:2px 0 4px;font-size:13px}
+.download-report.pdf-page th,.download-report.pdf-page td{font-size:13px;padding:5px 7px;line-height:1.35}
+.download-report.pdf-page .report-totals{margin-top:9px;width:420px}
+.download-report.pdf-page .total-row{padding:4px 7px;font-size:13px}
+.download-report.pdf-page.bb-pdf-preview-sheet{width:1120px!important;min-width:1120px!important;max-width:1120px!important}
+#summaryPreviewPages{flex:1 1 auto;min-height:0}
+@media(max-width:700px){
+ #previewOverlay>.modal,#summaryPreviewOverlay>.modal{width:96vw;height:94dvh;max-height:94dvh}
+ #previewOverlay .modal-title{flex:1 1 100%}
+ #previewOverlay .modal-actions-right{flex:1 1 100%}
+ .bb-sale-header-info{font-size:11px}
+}
+
 </style>
 </head>
 <body>
@@ -583,7 +614,7 @@ html,body,input,select,textarea,td{font-family:Arial,Helvetica,'Noto Sans Khmer'
 <div class="overlay hidden" id="previewOverlay">
   <div class="modal">
     <div class="modal-actions">
-      <div class="modal-title"><h2>Daily Sale Preview</h2><p id="previewSubtitle"></p></div>
+      <div class="modal-title"><h2>Daily Sale Preview</h2><p id="previewSubtitle" class="bb-sale-header-info"></p></div>
       <div class="modal-actions-right" id="bbSaleActions">
         <button type="button" class="btn secondary bb-sale-functions-toggle" id="bbSaleFunctionsToggle" aria-expanded="false" aria-controls="bbSaleFunctionMenu" onclick="setSaleFunctionsOpen(!this.closest('.modal-actions-right').classList.contains('bb-open'))">Functions ▾</button>
         <div id="bbSaleFunctionMenu" class="bb-sale-function-menu">
@@ -596,7 +627,6 @@ html,body,input,select,textarea,td{font-family:Arial,Helvetica,'Noto Sans Khmer'
       </div>
     </div>
     <div class="detail-card">
-      <div class="preview-meta" id="previewMeta"></div>
       <div class="tablewrap"><table class="preview-table"><thead><tr><th>Customer</th><th>Sold Products</th><th>Payment</th><th class="money">Grand Total</th><th class="money">Outstanding</th><th>Status</th><th>Action</th></tr></thead><tbody id="previewBody"></tbody></table></div>
       <div class="bb-compact-customers" id="bbCompactCustomers"></div>
       <div class="totals" id="previewTotals"></div>
@@ -609,7 +639,7 @@ html,body,input,select,textarea,td{font-family:Arial,Helvetica,'Noto Sans Khmer'
     <div class="modal-actions">
       <div class="modal-title">
         <h2>Daily Sale Summary Preview</h2>
-        <p class="summary-preview-hint">15 customers per page · same layout as PDF and HD pictures.</p>
+        <p id="summaryPreviewSubtitle" class="bb-sale-header-info"></p><p class="summary-preview-hint">Up to 15 invoice rows per page · landscape PDF and HD pictures.</p>
       </div>
       <button class="btn secondary" onclick="closeSummaryPreview()">✕ Close</button>
     </div>
@@ -662,6 +692,15 @@ function setSaleMode(mode){saleMode=legacyOfflineReport?'legacy':mode==='direct'
 function groupDateLabel(g){return g.batchId?'Batch '+g.batchId+' · '+(displaySaleDate(g.saleDate)||'Unknown allocation date')+' · '+g.sellingPeriod:displaySaleDate(g.saleDate)}
 function groupDateHeading(g){return g.batchId?'Batch / Selling Period':'Sale Date'}
 function reportName(g){return g.batchId?'Batch Sale Summary':'Daily Sale Summary'}
+function saleHeaderParts(g){
+  const dates=g.batchId?('Selling dates: '+(g.sellingPeriod||'—')):('Sale date: '+(displaySaleDate(g.saleDate)||'—'));
+  const parts=[dates,'Salesman: '+g.salesman,'Location: '+saleLocationName(g.locationCode)];
+  if(g.batchId)parts.push('Batch: '+g.batchId+' · '+(displaySaleDate(g.saleDate)||'Unknown allocation date'));
+  parts.push('Invoices: '+g.invoiceRange+' ('+g.invoiceCount+')');
+  return parts;
+}
+function saleHeaderText(g){return saleHeaderParts(g).join('  •  ');}
+function saleHeaderHtml(g){return '<div class="bb-sale-report-header">'+saleHeaderParts(g).map(p=>'<span>'+esc(p)+'</span>').join('')+'</div>';}
 const invoiceCollator=new Intl.Collator(undefined,{numeric:true,sensitivity:'base'});
 function invoiceCompare(a,b){return invoiceCollator.compare(String(a||''),String(b||''))}
 function getInvoiceRange(invoices,alreadySorted=false){
@@ -862,8 +901,7 @@ async function openPreview(key){
   currentGroup=groups.find(function(g){return g.key===key});
   if(!currentGroup)return;
   const g=currentGroup;
-  $('previewSubtitle').textContent=groupDateLabel(g)+' • '+g.salesman+' • '+saleLocationName(g.locationCode);
-  $('previewMeta').innerHTML='<div class="meta-box"><small>'+groupDateHeading(g)+'</small><strong>'+esc(groupDateLabel(g))+'</strong></div><div class="meta-box"><small>Salesman</small><strong>'+esc(g.salesman)+'</strong></div><div class="meta-box"><small>Location</small><strong>'+esc(saleLocationName(g.locationCode))+'</strong></div><div class="meta-box"><small>Invoice Range</small><strong>'+esc(g.invoiceRange)+'</strong><br><small>'+g.invoiceCount+' invoices</small></div>';
+  $('previewSubtitle').textContent=saleHeaderText(g);
   $('previewBody').innerHTML='<tr><td colspan="7" class="empty">Loading invoice products…</td></tr>';
   renderPreviewTotals(g);
   if(g.fast){const host=$('bbCompactCustomers');if(host)host.textContent='Loading selected report invoices…';}else renderCompactSaleCustomers(g);
@@ -947,10 +985,7 @@ function buildDigitalSalePages(g,rows){
   function makePage(){
     const page=document.createElement('div');page.className='bb-digital-report';
     page.innerHTML='<h1>BIG BROTHER</h1><div class="bb-report-subtitle">'+reportName(g)+'</div>'+
-      '<div class="bb-report-meta"><div><small>'+groupDateHeading(g)+'</small><strong>'+esc(groupDateLabel(g))+'</strong></div>'+
-      '<div><small>Location</small><strong>'+esc(saleLocationName(g.locationCode))+'</strong></div>'+
-      '<div class="bb-report-range"><small>Salesman</small><strong>'+esc(g.salesman)+'</strong></div>'+
-      '<div class="bb-report-range"><small>Invoice Range · '+g.invoiceCount+' invoices</small><strong>'+esc(g.invoiceRange)+'</strong></div></div>'+
+      saleHeaderHtml(g)+
       '<div class="bb-report-rows"></div><div class="bb-report-page-number">Part 00 / 00</div>';
     document.body.appendChild(page);pages.push(page);return page;
   }
@@ -999,7 +1034,7 @@ function buildDailySaleReport(){
   }).join('');
   const report=document.createElement('div');
   report.className='download-report';
-  report.innerHTML='<h1>BIG BROTHER</h1><div class="report-sub">'+reportName(g)+'</div><div class="report-meta"><div><small>'+groupDateHeading(g)+'</small><br><strong>'+esc(groupDateLabel(g))+'</strong></div><div><small>Salesman</small><br><strong>'+esc(g.salesman)+'</strong></div><div><small>Location</small><br><strong>'+esc(saleLocationName(g.locationCode))+'</strong></div><div><small>Invoice Range</small><br><strong>'+esc(g.invoiceRange)+'</strong><br><small>'+g.invoiceCount+' invoices</small></div></div><table><colgroup><col style="width:6%"><col style="width:18%"><col style="width:49%"><col style="width:17%"><col style="width:10%"></colgroup><thead><tr><th class="center">No.</th><th>Customer</th><th>Sold Products</th><th>Grand Total</th><th>Status</th></tr></thead><tbody>'+rows+'</tbody></table><div class="report-totals totals">'+reportTotalsHtml(g)+'</div>';
+  report.innerHTML='<h1>BIG BROTHER</h1><div class="report-sub">'+reportName(g)+'</div>'+saleHeaderHtml(g)+'<table><colgroup><col style="width:6%"><col style="width:18%"><col style="width:49%"><col style="width:17%"><col style="width:10%"></colgroup><thead><tr><th class="center">No.</th><th>Customer</th><th>Sold Products</th><th>Grand Total</th><th>Status</th></tr></thead><tbody>'+rows+'</tbody></table><div class="report-totals totals">'+reportTotalsHtml(g)+'</div>';
   document.body.appendChild(report);
   return report;
 }
@@ -1019,17 +1054,9 @@ function buildDailySalePdfPages(){
     const report=document.createElement('div');
     report.className='download-report pdf-page';
     const isLast=pageIndex===pageCount-1;
-    const pageHeader=pageIndex===0
-      ? '<div class="report-page-info"><strong>BIG BROTHER — Daily Sale Summary</strong><span>Page 1 / '+pageCount+'</span></div>'+
-        '<h1>BIG BROTHER</h1>'+
-        '<div class="report-sub">'+reportName(g)+'</div>'+
-        '<div class="report-meta">'+
-          '<div><small>'+groupDateHeading(g)+'</small><br><strong>'+esc(groupDateLabel(g))+'</strong></div>'+
-          '<div><small>Salesman</small><br><strong>'+esc(g.salesman)+'</strong></div>'+
-          '<div><small>Location</small><br><strong>'+esc(saleLocationName(g.locationCode))+'</strong></div>'+
-          '<div><small>Invoice Range</small><br><strong>'+esc(g.invoiceRange)+'</strong><br><small>'+g.invoiceCount+' invoices</small></div>'+
-        '</div>'
-      : '<div class="report-page-info continuation-page"><span></span><span>Page '+(pageIndex+1)+' / '+pageCount+'</span></div>';
+    const pageHeader='<div class="report-page-info"><strong>BIG BROTHER — '+esc(reportName(g))+'</strong><span>Page '+(pageIndex+1)+' / '+pageCount+'</span></div>'+
+      (pageIndex===0?'<h1>BIG BROTHER</h1><div class="report-sub">'+esc(reportName(g))+'</div>':'')+
+      saleHeaderHtml(g);
     report.innerHTML=
       pageHeader+
       '<table><colgroup><col style="width:6%"><col style="width:18%"><col style="width:49%"><col style="width:17%"><col style="width:10%"></colgroup>'+
@@ -1058,7 +1085,8 @@ function fitSalePreviewPages(){
     if(!page)return;
     const w=page.offsetWidth,h=page.offsetHeight;
     if(!w||!h)return;
-    const scale=Math.min(1,available/w)*salePreviewZoom;
+    const baseScale=window.matchMedia('(max-width:700px)').matches?Math.min(1,available/w):available/w;
+    const scale=baseScale*salePreviewZoom;
     stage.style.width=Math.ceil(w*scale)+'px';
     stage.style.height=Math.ceil(h*scale)+'px';
     page.style.transform='scale('+scale+')';
@@ -1069,6 +1097,7 @@ async function openSummaryPreview(){
   closeSummaryPreview();
   salePreviewZoom=window.matchMedia('(max-width:700px)').matches?1.15:1;
   const generation=salePreviewGeneration,g=currentGroup,container=$('summaryPreviewPages'),overlay=$('summaryPreviewOverlay');
+  $('summaryPreviewSubtitle').textContent=saleHeaderText(g);
   overlay.classList.remove('hidden');
   container.scrollLeft=0;container.scrollTop=0;
   let pages=[];
@@ -1140,7 +1169,7 @@ async function shareDailySaleToTelegram(){
 async function downloadDailySaleSummary(){
   if(!currentGroup||!currentCustomerRows.length)return;
   const btn=$('downloadSummaryBtn'),old=btn.textContent;
-  btn.disabled=true;btn.textContent='Preparing A4 PDF…';
+  btn.disabled=true;btn.textContent='Preparing A4 landscape PDF…';
   let pages=[];
   try{
     if(!window.jspdf||!window.jspdf.jsPDF)throw new Error('PDF library is not ready. Please try again.');
@@ -1148,10 +1177,10 @@ async function downloadDailySaleSummary(){
     pages=buildDailySalePdfPages();
     if(!pages.length)throw new Error('No Daily Sale rows to export.');
     const jsPDF=window.jspdf.jsPDF;
-    const pdf=new jsPDF('p','mm','a4');
-    const margin=8,pageW=210,pageH=297,maxW=pageW-(margin*2),maxH=pageH-(margin*2);
+    const pdf=new jsPDF('l','mm','a4');
+    const margin=8,pageW=297,pageH=210,maxW=pageW-(margin*2),maxH=pageH-(margin*2);
     for(let i=0;i<pages.length;i++){
-      if(i>0)pdf.addPage('a4','p');
+      if(i>0)pdf.addPage('a4','l');
       const canvas=await renderReportCanvas(pages[i]);
       let imgW=maxW;
       let imgH=canvas.height*imgW/canvas.width;
