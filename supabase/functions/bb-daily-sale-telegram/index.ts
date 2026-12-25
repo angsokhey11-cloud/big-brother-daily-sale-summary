@@ -163,7 +163,7 @@ export default {
         const fd=new FormData();
         fd.append("chat_id",String(route.telegram_chat_id));
         if(route.telegram_thread_id)fd.append("message_thread_id",String(route.telegram_thread_id));
-        if(i===0){
+        if(i===images.length-1){
           fd.append("caption",caption);
           if(report)fd.append("caption_entities",titleEntity(caption));
         }
