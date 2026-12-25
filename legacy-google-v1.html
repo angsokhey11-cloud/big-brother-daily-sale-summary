@@ -627,6 +627,10 @@ html,body,input,select,textarea,td{font-family:Arial,Helvetica,'Noto Sans Khmer'
       </div>
     </div>
     <div class="detail-card">
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:8px;flex:none">
+      <input type="search" aria-label="Search sales" id="saleQ" placeholder="Customer, product, invoice or cash…" style="flex:2 1 180px;min-width:0;width:auto;height:40px" oninput="renderCustomerRows()">
+      <select aria-label="Payment method" id="saleMethod" onchange="renderCustomerRows()" style="flex:1 1 125px;min-width:0;width:auto;height:40px"><option value="">All payments</option><option>Cash</option><option>Bank</option><option>Credit</option><option>Mixed</option></select>
+      <small id="saleCount" aria-live="polite"></small></div>
       <div class="tablewrap"><table class="preview-table"><thead><tr><th>Customer</th><th>Sold Products</th><th>Payment</th><th class="money">Grand Total</th><th class="money">Outstanding</th><th>Status</th><th>Action</th></tr></thead><tbody id="previewBody"></tbody></table></div>
       <div class="bb-compact-customers" id="bbCompactCustomers"></div>
       <div class="totals" id="previewTotals"></div>
@@ -880,14 +884,119 @@ function renderCompactSaleCustomers(g){
     return '<div class="bb-customer-list-row"><div class="bb-customer-name"><strong>'+esc(row.customer)+'</strong><small class="bb-customer-invoice-nos">'+esc(invoiceNos.join(', ')||'—')+'</small><small>'+esc(status)+(row.outUSD||row.outKHR?' · Due '+combinedMoney(row.outUSD,row.outKHR):'')+'</small></div><strong class="bb-customer-amount">'+combinedMoney(row.totalUSD,row.totalKHR)+'</strong><div class="bb-customer-action">'+invoiceActionHtml(row)+'</div></div>';
   }).join('');
 }
+  /* Smart customer suggestions, using only the currently authorized/loaded rows.
+     Normalized matching is deliberately NOT used for customer identity or pricing. */
+  function bbCustomerSearchText(value) {
+    return String(value ?? '').normalize('NFKC').toLowerCase()
+      .replace(/[០-៩]/g, d => String(d.charCodeAt(0) - 0x17e0))
+      .replace(/\p{Cf}/gu, '')
+      .replace(/[\p{P}\p{S}\s\p{Z}]+/gu, ' ').trim();
+  }
+
+  function bbCustomerSearchParts(value) {
+    const text = bbCustomerSearchText(value);
+    return {compact:text.replace(/ /g,''), words:text ? text.split(' ') : []};
+  }
+
+  // Bounded optimal-string-alignment edit distance: insertion, deletion,
+  // substitution or adjacent transposition. Unicode code points retain Khmer marks.
+  function bbCustomerEditDistance(a, b, limit) {
+    const x = Array.from(a), y = Array.from(b);
+    if (Math.abs(x.length-y.length)>limit) return limit+1;
+    let prev2 = null, prev = Array.from({length:y.length+1}, (_,j)=>j);
+    for (let i=1;i<=x.length;i++) {
+      const row = [i];
+      let min = i;
+      for (let j=1;j<=y.length;j++) {
+        row[j]=Math.min(prev[j]+1,row[j-1]+1,prev[j-1]+(x[i-1]===y[j-1]?0:1));
+        if (i>1 && j>1 && x[i-1]===y[j-2] && x[i-2]===y[j-1]) {
+          row[j]=Math.min(row[j],prev2[j-2]+1);
+        }
+        min=Math.min(min,row[j]);
+      }
+      if (min>limit) return limit+1;
+      prev2=prev;prev=row;
+    }
+    return prev[y.length];
+  }
+
+  function bbCustomerFuzzyQuality(a,b) {
+    const n=Array.from(a).length, m=Array.from(b).length;
+    // No fuzzy matching for short input or identifiers/phone numbers.
+    if(n<5 || !/\p{L}/u.test(a) || /\p{N}/u.test(a)) return 0;
+    const limit=n>=8?2:1;
+    const d=bbCustomerEditDistance(a,b,limit);
+    const similarity=1-d/Math.max(n,m);
+    return d<=limit && similarity>=0.72 ? similarity : 0;
+  }
+
+  function bbCustomerRank(customer, query) {
+    const q=query.compact;
+    if(!q)return null;
+    const name=bbCustomerSearchParts(customer?.name);
+    const code=bbCustomerSearchParts(customer?.customerId).compact;
+    const phone=bbCustomerSearchParts(customer?.phone).compact;
+    const address=bbCustomerSearchParts(customer?.address).compact;
+    if(name.compact===q)return {score:1000,kind:'name'};
+    if(name.compact.startsWith(q))return {score:950,kind:'name'};
+    if(name.words.some(w=>w.startsWith(q)))return {score:900,kind:'name'};
+    if(name.compact.includes(q))return {score:850,kind:'name'};
+    if(query.words.length>1 && query.words.every(w=>name.words.some(n=>n.startsWith(w))))
+      return {score:875,kind:'name'};
+    if(code===q || phone===q)return {score:800,kind:'detail'};
+    if(code.startsWith(q) || phone.startsWith(q))return {score:780,kind:'detail'};
+    if(code.includes(q) || phone.includes(q))return {score:760,kind:'detail'};
+
+    let quality=bbCustomerFuzzyQuality(q,name.compact);
+    if(query.words.length===1){
+      for(const word of name.words)quality=Math.max(quality,bbCustomerFuzzyQuality(q,word));
+    }else{
+      // Reordered multi-word misspellings can match when each word has a
+      // separate plausible counterpart. Exact/prefix words anchor the match.
+      const available=name.words.slice();let total=0,matched=true,anchor=false;
+      for(const word of query.words){
+        let best=0,bestIndex=-1;
+        for(let i=0;i<available.length;i++){
+          const value=available[i];
+          const score=value===word?1:value.startsWith(word)?0.99:bbCustomerFuzzyQuality(word,value);
+          if(score>best){best=score;bestIndex=i;}
+        }
+        if(bestIndex<0){matched=false;break;}
+        if(best>=0.99)anchor=true;
+        total+=best;available.splice(bestIndex,1);
+      }
+      if(matched&&anchor)quality=Math.max(quality,total/query.words.length);
+    }
+    if(quality>0)return {score:600+Math.round(quality*100),kind:'fuzzy'};
+    if(address.includes(q))return {score:400,kind:'address'};
+    return null;
+  }
+
+function saleMatches(row,q,method){
+ const inv=row.invoices[0],raw=String(inv.paymentMethod||'').toLowerCase();
+ const mixed=/mixed|split|partial|cash.*bank|bank.*cash/.test(raw);
+ const kind=mixed?'Mixed':/credit/.test(raw)?'Credit':/cash/.test(raw)?'Cash':/bank|aba|transfer|khqr/.test(raw)?'Bank':raw;
+ if(method&&kind!==method)return false;
+ if(!q)return true;
+ const query=bbCustomerSearchParts(q);
+ if(/^[0-9.,៛$ ០-៩]+$/.test(q)){
+   const n=Number(q.replace(/[០-៩]/g,d=>d.charCodeAt(0)-0x17e0).replace(/[,៛$ ]/g,''));
+   if([inv.grandTotal,...(inv.cashAmounts||[])].some(a=>Number(a)===n))return true;
+   return !q.includes('.')&&bbCustomerSearchParts(row.invoiceNo).compact.includes(query.compact);
+ }
+ return !!bbCustomerRank({name:row.customer,customerId:row.invoiceNo},query)||row.products.some(x=>bbCustomerRank({name:x},query));
+}
 function renderCustomerRows(){
-  if(!currentCustomerRows.length){
+  const rows=currentCustomerRows.filter(r=>saleMatches(r,$('saleQ').value.trim(),$('saleMethod').value));
+  $('saleCount').textContent=rows.length+' / '+currentCustomerRows.length+' · '+combinedMoney(rows.reduce((a,r)=>a+r.totalUSD,0),rows.reduce((a,r)=>a+r.totalKHR,0));
+  renderCompactSaleCustomers({invoices:rows.flatMap(r=>r.invoices)});
+  if(!rows.length){
     $('previewBody').innerHTML='<tr><td colspan="7" class="empty">No invoice sales found.</td></tr>';
     return;
   }
-  $('previewBody').innerHTML=currentCustomerRows.map(function(row){
+  $('previewBody').innerHTML=rows.map(function(row,index){
     const products=row.products.length?row.products.map(esc).join(', '):'<span class="warn">Product detail unavailable</span>';
-    const customerLabel=(row.invoiceNo?'<strong>'+esc(row.invoiceNo)+'</strong> — ':'')+esc(row.customer)+(currentGroup?.batchId?'<br><small>'+esc(displaySaleDate(row.invoices[0]?.invoiceDate))+'</small>':'');
+    const customerLabel=(index+1)+'. '+(row.invoiceNo?'<strong>'+esc(row.invoiceNo)+'</strong> — ':'')+esc(row.customer)+(currentGroup?.batchId?'<br><small>'+esc(displaySaleDate(row.invoices[0]?.invoiceDate))+'</small>':'');
     return '<tr><td>'+customerLabel+'</td><td class="sold-products">'+products+'</td><td>'+esc(Array.from(row.payments).join(', '))+'</td><td class="money">'+combinedMoney(row.totalUSD,row.totalKHR)+'</td><td class="money">'+combinedMoney(row.outUSD,row.outKHR)+'</td><td>'+esc(Array.from(row.statuses).join(', '))+'</td><td>'+invoiceActionHtml(row)+'</td></tr>';
   }).join('');
   labelSaleCells('previewBody',['Invoice / Customer','Sold products','Payment','Grand total','Outstanding','Status','Action']);
@@ -901,6 +1010,7 @@ async function openPreview(key){
   currentGroup=groups.find(function(g){return g.key===key});
   if(!currentGroup)return;
   const g=currentGroup;
+  $('saleQ').value=$('saleMethod').value=$('saleCount').textContent='';
   $('previewSubtitle').textContent=saleHeaderText(g);
   $('previewBody').innerHTML='<tr><td colspan="7" class="empty">Loading invoice products…</td></tr>';
   renderPreviewTotals(g);
