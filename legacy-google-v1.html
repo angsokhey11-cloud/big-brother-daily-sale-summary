@@ -1090,40 +1090,6 @@ function setupSaleV2(){
 async function readySaleFonts(){
   if(document.fonts&&document.fonts.ready)await document.fonts.ready;
 }
-function buildDigitalSalePages(g,rows){
-  if(!g||!rows.length)return [];
-  const pages=[],maxHeight=1120;
-  function makePage(){
-    const page=document.createElement('div');page.className='bb-digital-report';
-    page.innerHTML='<h1>BIG BROTHER</h1><div class="bb-report-subtitle">'+reportName(g)+'</div>'+
-      saleHeaderHtml(g)+
-      '<div class="bb-report-rows"></div><div class="bb-report-page-number">Part 00 / 00</div>';
-    document.body.appendChild(page);pages.push(page);return page;
-  }
-  function makeRow(row,i){
-    const item=document.createElement('article');item.className='bb-report-row';
-    item.innerHTML='<small>'+esc(row.invoiceNo||('Invoice '+(i+1)))+(g.batchId?' · '+esc(displaySaleDate(row.invoices[0]?.invoiceDate)):'')+'</small><h3>'+esc(row.customer)+'</h3>'+
-      (row.products.length?row.products.map(function(p){return '<div class="bb-report-product">'+esc(p)+'</div>';}).join(''):'<div class="bb-report-product">Product detail unavailable</div>')+
-      '<div class="bb-report-row-foot"><div class="bb-report-state">'+esc(Array.from(row.payments).join(', '))+' · '+esc(Array.from(row.statuses).join(', '))+
-      '<div>Outstanding: '+combinedMoney(row.outUSD,row.outKHR)+'</div></div><div><small>Grand Total</small><strong>'+combinedMoney(row.totalUSD,row.totalKHR)+'</strong></div></div>';
-    return item;
-  }
-  let page=makePage();
-  try{
-    rows.forEach(function(row,i){
-      const item=makeRow(row,i);let body=page.querySelector('.bb-report-rows');body.appendChild(item);
-      if(page.offsetHeight>maxHeight&&body.children.length>1){item.remove();page=makePage();page.querySelector('.bb-report-rows').appendChild(item);}
-    });
-    const totals=document.createElement('div');totals.className='report-totals totals';totals.innerHTML=reportTotalsHtml(g);
-    page.insertBefore(totals,page.querySelector('.bb-report-page-number'));
-    let body=page.querySelector('.bb-report-rows');
-    if(page.offsetHeight>maxHeight&&body.children.length>1){
-      const last=body.lastElementChild;last.remove();totals.remove();page=makePage();page.querySelector('.bb-report-rows').appendChild(last);page.insertBefore(totals,page.querySelector('.bb-report-page-number'));
-    }
-    pages.forEach(function(p,i){p.querySelector('.bb-report-page-number').textContent=pages.length>1?'Part '+(i+1)+' / '+pages.length:'';});
-    return pages;
-  }catch(error){pages.forEach(function(p){p.remove();});throw error;}
-}
 async function renderDigitalSaleCanvas(report){
   if(typeof window.html2canvas!=='function')throw new Error('Picture library is not ready. Please try again.');
   await readySaleFonts();
@@ -1308,10 +1274,17 @@ async function shareDailySaleToTelegram(onlyCredit=false){
   const count=onlyCredit?credit.list.length:invoices.length;
   const title=onlyCredit?'Daily Credit Report':'Daily Sale Summary';
   const report={...g,...fresh,salesman:g.salesman,locationCode:g.locationCode,batchId:g.batchId};
-  if(!confirm('Send '+title+' to Telegram?\n'+saleLocationName(g.locationCode)+' · '+(g.batchId||'Direct Sale')+'\n'+credit.period+' · '+count+' invoices\n'+(onlyCredit?'':'Sales '+usd(fresh.dailySaleUSD)+'\n')+'Outstanding '+usd(credit.totals.USD.due/100)+' · '+khr(credit.totals.KHR.due)))return;
+  if(!onlyCredit){
+   const visible=rows=>JSON.stringify(rows.map(r=>[r.invoiceNo,r.customer,r.invoices[0].invoiceDate,r.products,r.totalUSD,r.totalKHR,r.outUSD,r.outKHR,[...r.statuses]]));
+   if(visible(currentCustomerRows)!==visible(buildCustomerRows(invoices))||reportTotalsHtml(g)!==reportTotalsHtml(fresh))
+    throw Error('Daily Sale Summary changed. Refresh the preview before sharing.');
+  }
   btn.textContent='Preparing pictures…';await readySaleFonts();
-  pages=onlyCredit?creditPages(report,credit):buildDigitalSalePages(report,buildCustomerRows(invoices));
+  if(currentGroup!==g)return;
+  // Use the exact table sheets and pagination shown in Preview Summary.
+  pages=onlyCredit?creditPages(report,credit):buildDailySalePdfPages();
   if(!pages.length||pages.length>30)throw Error('The report needs too many pictures to send at once.');
+  if(!confirm('Send '+title+' to Telegram?\n'+saleLocationName(g.locationCode)+' · '+(g.batchId||'Direct Sale')+'\n'+credit.period+' · '+count+' invoices · '+pages.length+(pages.length===1?' picture':' pictures')+'\n'+(onlyCredit?'':'Sales '+usd(fresh.dailySaleUSD)+'\n')+'Outstanding '+usd(credit.totals.USD.due/100)+' · '+khr(credit.totals.KHR.due)))return;
   const images=[];
   for(const page of pages){
    const canvas=await renderDigitalSaleCanvas(page);
