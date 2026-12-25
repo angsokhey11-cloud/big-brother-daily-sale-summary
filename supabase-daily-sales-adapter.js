@@ -135,7 +135,7 @@
           sale_date:String(params.saleDate||''),
           salesman:String(params.salesman||''),
           invoice_range:String(params.invoiceRange||''),
-          invoice_count:Number(params.invoiceCount||0),
+          invoice_count:Number(params.invoiceCount||0),report:params.report,
           images:Array.isArray(params.images)?params.images:[]
         })
       });

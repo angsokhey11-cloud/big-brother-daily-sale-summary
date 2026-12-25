@@ -620,6 +620,7 @@ html,body,input,select,textarea,td{font-family:Arial,Helvetica,'Noto Sans Khmer'
         <div id="bbSaleFunctionMenu" class="bb-sale-function-menu">
         <button class="btn secondary bb-function-action" id="previewSummaryBtn" onclick="setSaleFunctionsOpen(false);openSummaryPreview()" disabled>Preview Summary</button>
         <button class="btn primary bb-function-action" id="shareTelegramBtn" onclick="setSaleFunctionsOpen(false);shareDailySaleToTelegram()" disabled>Share to Telegram</button>
+        <button class="btn primary bb-function-action" id="sendCreditBtn" onclick="setSaleFunctionsOpen(false);shareDailySaleToTelegram(true)" disabled>Send Credit Report</button>
         <button class="btn primary bb-function-action" id="downloadSummaryBtn" onclick="setSaleFunctionsOpen(false);downloadDailySaleSummary()" disabled>Download PDF</button>
         <button class="btn primary bb-function-action" id="downloadPictureBtn" onclick="setSaleFunctionsOpen(false);downloadDailySalePicture()" disabled>Download Picture</button>
         </div>
@@ -1017,7 +1018,7 @@ async function openPreview(key){
   if(g.fast){const host=$('bbCompactCustomers');if(host)host.textContent='Loading selected report invoices…';}else renderCompactSaleCustomers(g);
   currentCustomerRows=[];
   $('previewSummaryBtn').disabled=true;
-  $('shareTelegramBtn').disabled=true;
+  $('sendCreditBtn').disabled=$('shareTelegramBtn').disabled=true;
   $('downloadSummaryBtn').disabled=true;
   $('downloadPictureBtn').disabled=true;
   $('previewOverlay').classList.remove('hidden');
@@ -1040,7 +1041,7 @@ async function openPreview(key){
     }
     renderCustomerRows();
     $('previewSummaryBtn').disabled=false;
-    $('shareTelegramBtn').disabled=false;
+    $('sendCreditBtn').disabled=$('shareTelegramBtn').disabled=false;
     $('downloadSummaryBtn').disabled=false;
     $('downloadPictureBtn').disabled=false;
   }catch(error){
@@ -1251,30 +1252,83 @@ async function renderReportCanvas(report){
   if(document.fonts&&document.fonts.ready)await document.fonts.ready;
   return window.html2canvas(report,{scale:2,backgroundColor:'#ffffff',useCORS:true,logging:false});
 }
-async function shareDailySaleToTelegram(){
-  if(!currentGroup||!currentCustomerRows.length)return;
-  const g=currentGroup,rows=currentCustomerRows.slice(),btn=$('shareTelegramBtn'),old=btn.textContent;
-  btn.disabled=true;btn.textContent='Preparing HD Pictures…';let pages=[];
-  try{
-    await readySaleFonts();pages=buildDigitalSalePages(g,rows);
-    if(!pages.length||pages.length>30)throw new Error('The report needs too many pictures to send at once.');
-    if(!confirm('SHARE DAILY SALE TO TELEGRAM\n\nLocation: '+g.locationCode+'\nDate: '+g.saleDate+'\nInvoices: '+g.invoiceCount+'\nPictures: '+pages.length+'\n\nSend now?'))return;
-    const images=[];
-    for(let i=0;i<pages.length;i++){
-      btn.textContent='Preparing '+(i+1)+'/'+pages.length+'…';
-      const canvas=await renderDigitalSaleCanvas(pages[i]);
-      if(Math.max(canvas.width,canvas.height)/Math.min(canvas.width,canvas.height)>20)throw new Error('An invoice has too many product lines to share as a picture. Download the PDF instead.');
-      let mime='image/png',data=canvas.toDataURL(mime).split(',')[1];
-      if(!data||data.length>12000000){mime='image/jpeg';data=canvas.toDataURL(mime,0.97).split(',')[1];}
-      if(!data||data.length>12000000)throw new Error('A Telegram picture is too large.');
-      images.push({page:i+1,mime:mime,data:data});
-      canvas.width=0;canvas.height=0;
-    }
-    btn.textContent='Sending Telegram…';
-    const result=await api({action:'shareDailySaleTelegram',locationCode:g.locationCode,saleDate:g.saleDate,salesman:g.salesman,invoiceRange:g.invoiceRange,invoiceCount:g.invoiceCount,images:images});
-    alert((result&&result.message?result.message:'Daily Sale pictures sent to Telegram.')+'\n\nPictures: '+pages.length);
-  }catch(error){console.error(error);alert(error.message||'Could not share Daily Sale pictures to Telegram.');}
-  finally{pages.forEach(function(page){page.remove();});btn.disabled=false;btn.textContent=old;}
+function creditSet(invoices){
+ const list=invoices.filter(i=>num(i.outstanding)>0).sort((a,b)=>dateOnly(a.invoiceDate).localeCompare(dateOnly(b.invoiceDate))||invoiceCompare(a.invoiceNo,b.invoiceNo));
+ const totals={USD:{total:0,due:0},KHR:{total:0,due:0}};
+ for(const i of list){
+  const c=i.currency, unit=c==='USD'?100:1;
+  if(!['USD','KHR'].includes(c))throw Error('Unsupported invoice currency.');
+  totals[c].total+=Math.round(num(i.grandTotal)*unit);
+  totals[c].due+=Math.round(num(i.outstanding)*unit);
+ }
+ const dates=invoices.map(i=>dateOnly(i.invoiceDate)).filter(Boolean).sort();
+ const period=displaySaleDate(dates[0])+(dates.at(-1)!==dates[0]?' to '+displaySaleDate(dates.at(-1)):'');
+ return {list,totals,period,dates};
+}
+function creditPages(g,credit){
+ const pages=[],{list,totals,period}=credit;
+ const money=(c,n)=>c==='USD'?usd(n):khr(n);
+ const line=(cells,style)=>'<div style="display:grid;grid-template-columns:46px 178px 1fr 145px 152px;align-items:center;gap:8px;padding:11px 8px;'+style+'">'+cells.map((v,i)=>'<div style="text-align:'+(i===0?'center':i>2?'right':'left')+'">'+esc(String(v))+'</div>').join('')+'</div>';
+ const foot=['USD','KHR'].map(c=>line(['','','Total '+c,money(c,totals[c].total/(c==='USD'?100:1)),money(c,totals[c].due/(c==='USD'?100:1))],'background:#e4effb;font-weight:bold')).join('');
+ function page(){
+  const p=document.createElement('div');p.className='bb-digital-report';p.style.cssText='width:940px;font-size:20px;background:white;padding:30px';
+  p.innerHTML='<div style="font:bold 18px Arial;color:#245d91;letter-spacing:2px">BIG BROTHER</div><div style="font-size:32px;font-weight:bold;margin:4px 0 12px">Daily Credit Report</div>'+
+    '<div>'+esc(saleLocationName(g.locationCode))+' · '+esc(g.salesman)+' · '+esc(g.batchId||'Direct Sale')+'</div><div style="margin-bottom:14px">'+esc(period)+' · '+list.length+' outstanding invoices</div>'+
+    line(['No.','Invoice','Customer','Invoice total','Outstanding'],'color:white;background:#163e69;font-weight:bold')+
+    '<div class="creditRows"></div><div class="creditTotals">'+foot+'</div><div class="creditPart" style="margin-top:14px;text-align:right;color:#526b83;font-size:16px">Page 00 / 00</div>';
+  document.body.appendChild(p);pages.push(p);return p;
+ }
+ try{
+  let p=page();
+  list.forEach((inv,i)=>{
+   const row=document.createElement('div');
+   row.innerHTML=line([i+1,inv.invoiceNo,inv.customer,money(inv.currency,inv.grandTotal),money(inv.currency,inv.outstanding)],'border-bottom:1px solid #dbe5ef;background:'+(i%2?'#f4f8fc':'#fff'));
+   p.querySelector('.creditRows').appendChild(row);
+   if(p.offsetHeight>1420&&p.querySelector('.creditRows').children.length>1){row.remove();p.querySelector('.creditTotals').remove();p=page();p.querySelector('.creditRows').appendChild(row);}
+  });
+  pages.forEach((p,i)=>p.querySelector('.creditPart').textContent='Page '+(i+1)+' / '+pages.length);
+  return pages;
+ }catch(e){pages.forEach(p=>p.remove());throw e}
+}
+async function shareDailySaleToTelegram(onlyCredit=false){
+ if(!currentGroup||!currentCustomerRows.length)return;
+ const g=currentGroup,btn=$(onlyCredit?'sendCreditBtn':'shareTelegramBtn'),old=btn.textContent;
+ if(btn.disabled)return;
+ btn.disabled=true;btn.textContent='Checking balances…';let pages=[];
+ try{
+  if(!g.fast)throw Error('Refresh online before sharing this report.');
+  const d=await api({action:'reportDetail',batchId:g.batchId,saleDate:g.saleDate,rawSalesman:g.rawSalesman,rawLocation:g.rawLocation});
+  if(currentGroup!==g)return;
+  const invoices=d?.invoices;
+  const ids=new Set(currentCustomerRows.map(r=>r.invoices[0].invoiceId));
+  if(!d.success||!Array.isArray(invoices)||invoices.length!==ids.size||invoices.some(i=>!ids.delete(i.invoiceId)))throw Error('Invoice list changed. Refresh Daily Sale Summary.');
+  const credit=creditSet(invoices),fresh=calculateGroup(invoices);
+  if(onlyCredit&&!credit.list.length){alert('No outstanding credit invoices to report.');return}
+  if(!onlyCredit&&(!fresh.rateComplete||fresh.dailySaleUSD==null))throw Error('Missing exchange rate. Check the Daily Sale Summary before sharing.');
+  const count=onlyCredit?credit.list.length:invoices.length;
+  const title=onlyCredit?'Daily Credit Report':'Daily Sale Summary';
+  const report={...g,...fresh,salesman:g.salesman,locationCode:g.locationCode,batchId:g.batchId};
+  if(!confirm('Send '+title+' to Telegram?\n'+saleLocationName(g.locationCode)+' · '+(g.batchId||'Direct Sale')+'\n'+credit.period+' · '+count+' invoices\n'+(onlyCredit?'':'Sales '+usd(fresh.dailySaleUSD)+'\n')+'Outstanding '+usd(credit.totals.USD.due/100)+' · '+khr(credit.totals.KHR.due)))return;
+  btn.textContent='Preparing pictures…';await readySaleFonts();
+  pages=onlyCredit?creditPages(report,credit):buildDigitalSalePages(report,buildCustomerRows(invoices));
+  if(!pages.length||pages.length>30)throw Error('The report needs too many pictures to send at once.');
+  const images=[];
+  for(const page of pages){
+   const canvas=await renderDigitalSaleCanvas(page);
+   if(Math.max(canvas.width,canvas.height)/Math.min(canvas.width,canvas.height)>20)throw Error('Picture too tall for Telegram.');
+   let mime='image/png',data=canvas.toDataURL(mime).split(',')[1];
+   if(!data||data.length>12000000){mime='image/jpeg';data=canvas.toDataURL(mime,0.97).split(',')[1]}
+   if(!data||data.length>12000000)throw Error('A Telegram picture is too large.');
+   images.push({page:images.length+1,mime,data});canvas.width=canvas.height=0;
+  }
+  if(currentGroup!==g)return;
+  btn.textContent='Sending…';
+  const result=await api({action:'shareDailySaleTelegram',locationCode:g.locationCode,saleDate:credit.dates[0],salesman:g.salesman,invoiceRange:fresh.invoiceRange,invoiceCount:count,images,
+   report:{kind:onlyCredit?'credit':'summary',batch:g.batchId||'',rawSalesman:g.rawSalesman,rawLocation:g.rawLocation,salesUSD:fresh.dailySaleUSD,
+    snapshot:invoices.map(i=>[i.invoiceId,i.invoiceDate,i.currency,i.grandTotal,i.outstanding,i.exchangeRate])}});
+  alert(result.message||title+' sent.');
+ }catch(e){alert(e.message||'Could not send report.')}
+ finally{pages.forEach(p=>p.remove());btn.textContent=old;if(currentGroup===g)btn.disabled=false;}
 }
 async function downloadDailySaleSummary(){
   if(!currentGroup||!currentCustomerRows.length)return;
