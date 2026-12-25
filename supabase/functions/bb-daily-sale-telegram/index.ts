@@ -140,38 +140,54 @@ export default {
         (credit?"\n🧾Total Credit Invoices: "+n:"\n💶Total Sale in USD: "+usd(report.salesUSD))+
         "\n💳Total Credit in USD: "+usd(dollars/100)+"\n💳Total Credit in KHR: "+khr(riel);
     }
-    // Bound each upload to one preview page. Never replay an ambiguous send.
     const messageIds:number[]=[];
     const pause=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms));
     const started=Date.now();
-    const stop=(reason:string,uncertain=false)=>{
-      const done=messageIds.length;
-      return reply("Telegram confirmed "+done+" of "+images.length+" pictures. "+reason+
-        (uncertain?" Page "+(done+1)+" may have arrived.":"")+
-        (done||uncertain?" Check the topic before resending to avoid duplicates.":""),502);
-    };
-    for(let i=0;i<images.length;i++){
-      const img=images[i];
-      const mime=img.mime||"image/jpeg";
-      let bytes:Uint8Array;
-      try{bytes=bytesFromBase64(String(img.data));}
-      catch{return stop("Could not decode page "+(i+1)+".");}
-      if(i)await pause(1100);
+    // Telegram allows 2–10 photos per album. Split evenly to avoid an orphan page.
+    for(let start=0;start<images.length;){
+      const left=images.length-start;
+      const size=Math.ceil(left/Math.ceil(left/10));
+      const end=start+size, album=size>1;
+      const part=album?"pages "+(start+1)+"–"+end:"page "+(start+1);
+      const stop=(reason:string,uncertain=false)=>reply(
+        "Telegram confirmed "+messageIds.length+" of "+images.length+" pictures. "+reason+
+        (uncertain?" Delivery of "+part+" is uncertain.":"")+
+        (start||uncertain?" Check the topic before resending to avoid duplicates.":""),502);
+      const photos:Blob[]=[];
+      try{
+        for(const img of images.slice(start,end)){
+          photos.push(new Blob([bytesFromBase64(String(img.data))],{type:img.mime||"image/jpeg"}));
+          img.data="";
+        }
+      }catch{return stop("Could not decode "+part+".");}
+      if(start)await pause(1100);
       for(let attempt=0;attempt<2;attempt++){
         const budget=105000-(Date.now()-started);
-        if(budget<5000)return stop("Upload time limit reached before page "+(i+1)+".");
+        if(budget<5000)return stop("Upload time limit reached before "+part+".");
         const fd=new FormData();
         fd.append("chat_id",String(route.telegram_chat_id));
         if(route.telegram_thread_id)fd.append("message_thread_id",String(route.telegram_thread_id));
-        if(i===images.length-1){
+        if(album){
+          const media=photos.map((_,index)=>{
+            const item:Record<string,unknown>={type:"photo",media:"attach://photo"+index};
+            // Exactly one caption makes it the album caption. Only the final album carries it.
+            if(end===images.length&&index===0){
+              item.caption=caption;
+              if(report)item.caption_entities=JSON.parse(titleEntity(caption));
+            }
+            return item;
+          });
+          fd.append("media",JSON.stringify(media));
+        }else{
           fd.append("caption",caption);
           if(report)fd.append("caption_entities",titleEntity(caption));
         }
-        fd.append("photo",new Blob([bytes],{type:mime}),"daily_sale_"+saleDate+"_page_"+(i+1)+(mime==="image/png"?".png":".jpg"));
+        photos.forEach((photo,index)=>fd.append(album?"photo"+index:"photo",photo,
+          "daily_sale_"+saleDate+"_page_"+(start+index+1)+(photo.type==="image/png"?".png":".jpg")));
         let status=0;
         try{
-          const res=await fetch("https://api.telegram.org/bot"+token+"/sendPhoto",{
-            method:"POST",body:fd,signal:AbortSignal.timeout(Math.min(35000,budget)),redirect:"error"
+          const res=await fetch("https://api.telegram.org/bot"+token+(album?"/sendMediaGroup":"/sendPhoto"),{
+            method:"POST",body:fd,signal:AbortSignal.timeout(Math.min(album?75000:35000,budget)),redirect:"error"
           });
           status=res.status;
           const result=await res.json();
@@ -180,21 +196,25 @@ export default {
             await pause(wait*1000+250);
             continue;
           }
-          if(!res.ok||!result?.ok||!Number.isSafeInteger(result?.result?.message_id)){
-            console.warn("Daily report upload unconfirmed",{status,page:i+1,pages:images.length});
+          const messages=album?result?.result:[result?.result];
+          if(!res.ok||!result?.ok||!Array.isArray(messages)||messages.length!==size||
+             !messages.every(m=>Number.isSafeInteger(m?.message_id))||
+             new Set(messages.map(m=>m.message_id)).size!==size){
+            console.warn("Daily report upload unconfirmed",{status,start,end});
             if(status===429)return stop("Telegram is rate limiting uploads. Please wait before trying again.");
-            if(status===400||status===403)return stop("Telegram rejected page "+(i+1)+". Check the group topic, bot permissions and picture size.");
+            if(status===400||status===403)return stop("Telegram rejected "+part+". Check the topic, bot permissions and picture size.");
             return stop("Telegram did not confirm delivery.",true);
           }
-          messageIds.push(result.result.message_id);
+          messageIds.push(...messages.map(m=>m.message_id));
           break;
         }catch(error){
-          // Fetch exceptions can contain the bot credential in the request URL.
+          // Never log the fetch URL or replay a possibly delivered album.
           const timeout=error instanceof Error&&error.name==="TimeoutError";
-          console.warn("Daily report transport failure",{status,page:i+1,pages:images.length,timeout});
+          console.warn("Daily report transport failure",{status,start,end,timeout});
           return stop(timeout?"Telegram upload timed out.":"Telegram connection interrupted.",true);
         }
       }
+      start=end;
     }
     return Response.json({
       success:true,message:(credit?"Daily Credit Report sent to ":"Daily Sale pictures sent to ")+(route.topic_label||location.location_name),
